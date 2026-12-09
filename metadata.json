@@ -1,0 +1,6 @@
+{
+  "name": "LokaKasir - Kasir Offline UMKM",
+  "description": "Aplikasi kasir mobile offline dengan database SQLite, katalog foto menu makanan & minuman, scan barcode kamera, pembayaran digital QRIS, cetak struk, dan laporan penjualan harian.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
