@@ -133,6 +133,18 @@ export default function App() {
   useEffect(() => {
     setAppLogoFailed(false);
   }, [settings.appLogoData]);
+
+  useEffect(() => {
+    if (settings.storeName) {
+      document.title = `${settings.storeName} — Kasir & POS Offline`;
+    }
+    if (settings.appLogoData) {
+      const linkFavicon = document.querySelector("link[rel='icon']") as HTMLLinkElement;
+      if (linkFavicon) linkFavicon.href = settings.appLogoData;
+      const linkApple = document.querySelector("link[rel='apple-touch-icon']") as HTMLLinkElement;
+      if (linkApple) linkApple.href = settings.appLogoData;
+    }
+  }, [settings.storeName, settings.appLogoData]);
   const [dailyReport, setDailyReport] = useState<DailyReportData | null>(null);
   const [todayTransactions, setTodayTransactions] = useState<Transaction[]>([]);
   const [unpaidTransactions, setUnpaidTransactions] = useState<Transaction[]>([]);
