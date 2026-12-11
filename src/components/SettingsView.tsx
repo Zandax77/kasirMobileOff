@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Bluetooth,
   Camera,
   Check,
   Database,
   Download,
+  FileText,
   Fingerprint,
   Image as ImageIcon,
   PackageCheck,
@@ -33,6 +35,7 @@ import type {
   UserRole,
 } from '../types/pos';
 import {
+  clearDatabaseData,
   deleteUserAccount,
   exportSqliteFile,
   getRecentSecurityLogs,
@@ -42,6 +45,7 @@ import {
   resetDatabaseToDemo,
   saveUserAccount,
   updateUserBiometricEnrollment,
+  type DatabaseClearMode,
 } from '../db/sqlite';
 import {
   buildEscPosTestPrintBytes,
@@ -91,6 +95,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [dbSizeKb, setDbSizeKb] = useState<number>(0);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [clearDbModalOpen, setClearDbModalOpen] = useState(false);
+  const [clearDbMode, setClearDbMode] = useState<DatabaseClearMode>('sales_only');
+  const [clearDbPin, setClearDbPin] = useState('');
+  const [clearDbError, setClearDbError] = useState<string | null>(null);
+  const [clearDbBusy, setClearDbBusy] = useState(false);
   const [btModalOpen, setBtModalOpen] = useState(false);
   const [isTestingPrint, setIsTestingPrint] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -330,6 +339,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setDbSizeKb(Math.round(bytes / 1024));
     setConfirmReset(false);
     setSavedNotice('Database berhasil direset ke data contoh UMKM.');
+  };
+
+  const openClearDbModal = (mode: DatabaseClearMode) => {
+    setClearDbMode(mode);
+    setClearDbPin('');
+    setClearDbError(null);
+    setClearDbModalOpen(true);
+  };
+
+  const handleConfirmClearDb = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setClearDbError(null);
+    setClearDbBusy(true);
+    try {
+      const result = await clearDatabaseData({
+        mode: clearDbMode,
+        adminUserId: currentUser.id,
+        adminPin: clearDbPin,
+      });
+      await onDatabaseReloaded();
+      await loadAccountSecurityData();
+      const bytes = await getSqliteSizeBytes();
+      setDbSizeKb(Math.round(bytes / 1024));
+      setClearDbModalOpen(false);
+      setClearDbPin('');
+      setSavedNotice(
+        clearDbMode === 'all_data'
+          ? `Semua data database berhasil dihapus (${result.deletedTransactions} transaksi, ${result.deletedWithdrawals} pengambilan pribadi, ${result.deletedProducts} produk, ${result.deletedCategories} kategori).`
+          : `Semua riwayat penjualan berhasil dikosongkan (${result.deletedTransactions} transaksi & ${result.deletedWithdrawals} pengambilan pribadi dihapus).`
+      );
+    } catch (err) {
+      setClearDbError(
+        err instanceof Error ? err.message : 'Gagal menghapus data database.'
+      );
+    } finally {
+      setClearDbBusy(false);
+    }
   };
 
   return (
@@ -1157,9 +1203,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={handleResetDemo}
-                className="min-h-[44px] rounded-xl bg-rose-700 px-4 text-xs font-semibold text-white"
+                className="min-h-[44px] rounded-xl bg-amber-700 px-4 text-xs font-semibold text-white hover:bg-amber-800"
               >
-                Ya, Reset Semua Data
+                Ya, Isi Data Demo
               </button>
               <button
                 type="button"
@@ -1173,12 +1219,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={() => setConfirmReset(true)}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 text-xs font-semibold text-rose-800 hover:bg-rose-100"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
-              <RotateCcw className="h-4 w-4" />
+              <RotateCcw className="h-4 w-4 text-slate-600" />
               <span>Reset Data Demo</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => openClearDbModal('sales_only')}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 text-xs font-bold text-rose-800 hover:bg-rose-100 whitespace-nowrap"
+          >
+            <Trash2 className="h-4 w-4 shrink-0" />
+            <span>Hapus Semua Data / Riwayat</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Panduan Penggunaan Aplikasi (PDF) */}
+      <div className="ios-glass rounded-3xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-teal-700/10 text-teal-700">
+              <FileText className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Panduan Penggunaan Aplikasi
+              </h2>
+              <p className="text-xs text-slate-500">
+                Buku panduan PDF lengkap dengan gambar tampilan layar
+              </p>
+            </div>
+          </div>
+
+          <a
+            href="/Panduan-Penggunaan-LokaKasir.pdf"
+            download="Panduan-Penggunaan-LokaKasir.pdf"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-teal-700 px-4 text-xs font-bold text-white shadow-sm hover:bg-teal-800 whitespace-nowrap shrink-0"
+          >
+            <Download className="h-4 w-4 shrink-0" />
+            <span>Unduh Panduan PDF</span>
+          </a>
         </div>
       </div>
 
@@ -1355,6 +1438,153 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onCancel={() => setEnrollCameraUser(null)}
             />
           </div>
+        </div>
+      )}
+      {/* Modal Konfirmasi Hapus Data Database (Admin Only) */}
+      {clearDbModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/50 backdrop-blur-md sm:items-center sm:p-4">
+          <form
+            onSubmit={handleConfirmClearDb}
+            className="ios-glass-strong w-full max-w-lg rounded-t-3xl p-5 sm:rounded-3xl space-y-4 max-h-[92vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200/60 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-700">
+                  <AlertTriangle className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Hapus Data Database
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Tindakan permanen · khusus Admin
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setClearDbModalOpen(false)}
+                aria-label="Tutup dialog hapus data"
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              <p className="text-xs font-bold text-slate-800">
+                Pilih cakupan penghapusan:
+              </p>
+
+              <label
+                className={`flex cursor-pointer items-start gap-3 rounded-2xl border p-3.5 transition ${
+                  clearDbMode === 'sales_only'
+                    ? 'border-rose-300 bg-rose-50/70'
+                    : 'border-slate-200 bg-white/80 hover:bg-slate-50'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="clearDbMode"
+                  checked={clearDbMode === 'sales_only'}
+                  onChange={() => setClearDbMode('sales_only')}
+                  className="mt-0.5 h-4 w-4 text-rose-700 focus:ring-rose-700"
+                />
+                <div className="space-y-0.5">
+                  <p className="text-xs font-bold text-slate-900">
+                    Kosongkan Semua Riwayat Penjualan &amp; Prive
+                  </p>
+                  <p className="text-[11px] leading-relaxed text-slate-600">
+                    Menghapus seluruh transaksi penjualan, item struk, piutang/hutang, pengambilan pribadi pemilik, dan log verifikasi. Daftar produk, kategori, akun, dan pengaturan toko tetap disimpan.
+                  </p>
+                </div>
+              </label>
+
+              <label
+                className={`flex cursor-pointer items-start gap-3 rounded-2xl border p-3.5 transition ${
+                  clearDbMode === 'all_data'
+                    ? 'border-rose-400 bg-rose-50/90'
+                    : 'border-slate-200 bg-white/80 hover:bg-slate-50'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="clearDbMode"
+                  checked={clearDbMode === 'all_data'}
+                  onChange={() => setClearDbMode('all_data')}
+                  className="mt-0.5 h-4 w-4 text-rose-700 focus:ring-rose-700"
+                />
+                <div className="space-y-0.5">
+                  <p className="text-xs font-bold text-rose-900">
+                    Hapus Semua Data Database (Kosong Total)
+                  </p>
+                  <p className="text-[11px] leading-relaxed text-slate-600">
+                    Menghapus seluruh riwayat penjualan, piutang, pengambilan pribadi, log verifikasi, ditambah seluruh produk, kategori, dan akun kasir. Hanya akun Admin aktif dan profil dasar toko yang dipertahankan agar Anda tetap bisa masuk.
+                  </p>
+                </div>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5">
+              <p className="text-[11px] font-medium text-amber-950">
+                Disarankan unduh cadangan database sebelum menghapus data.
+              </p>
+              <button
+                type="button"
+                onClick={handleExportDb}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-amber-300 bg-white px-3 text-[11px] font-bold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Unduh Backup (.sqlite)</span>
+              </button>
+            </div>
+
+            {clearDbError && (
+              <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
+                {clearDbError}
+              </p>
+            )}
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Konfirmasi PIN / Password Admin ({currentUser.displayName}) *
+              </label>
+              <input
+                type="password"
+                required
+                autoFocus
+                value={clearDbPin}
+                onChange={(e) => setClearDbPin(e.target.value)}
+                placeholder="Masukkan PIN / Password Admin saat ini"
+                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-sm text-slate-900 focus:border-rose-700 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={clearDbBusy}
+                onClick={() => setClearDbModalOpen(false)}
+                className="min-h-[44px] flex-1 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={clearDbBusy}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-rose-700 px-4 text-xs font-bold text-white hover:bg-rose-800 disabled:opacity-60"
+              >
+                <Trash2 className="h-4 w-4" />
+                <span>
+                  {clearDbBusy
+                    ? 'Menghapus...'
+                    : clearDbMode === 'all_data'
+                    ? 'Hapus Semua Data'
+                    : 'Kosongkan Riwayat'}
+                </span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

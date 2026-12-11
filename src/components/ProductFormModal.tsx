@@ -90,7 +90,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setRequiresPreparation(!isPackagedCat);
     }
     setPrepTouched(false);
-    setShowNewCat(false);
+    setShowNewCat(!editingProduct && categories.length === 0);
     setNewCatName('');
     setError(null);
   }, [isOpen, editingProduct, categories]);

@@ -435,6 +435,7 @@ function seedInitialData(db: Database): void {
     requireCashierBiometricOnCheckout: 'true',
     appLogoData: '',
     landingHeroImageData: '',
+    skipAutoSeed: 'false',
   };
 
   for (const [k, v] of Object.entries(defaultSettings)) {
@@ -589,9 +590,14 @@ export async function getDatabase(): Promise<Database> {
       await saveDatabaseBytes(db.export());
     } else {
       // Ensure any new schema columns or default settings exist
+      const skipRes = db.exec(
+        "SELECT value FROM store_settings WHERE key = 'skipAutoSeed' LIMIT 1"
+      );
+      const skipAutoSeed =
+        String(skipRes[0]?.values[0]?.[0] ?? '') === 'true';
       const countRes = db.exec('SELECT COUNT(*) FROM categories');
       const catCount = Number(countRes[0]?.values[0]?.[0] ?? 0);
-      if (catCount === 0) {
+      if (catCount === 0 && !skipAutoSeed) {
         seedInitialData(db);
         await saveDatabaseBytes(db.export());
       }
@@ -2268,3 +2274,99 @@ export async function resetDatabaseToDemo(): Promise<void> {
   dbInstance = freshDb;
   await persistDb();
 }
+
+export type DatabaseClearMode = 'sales_only' | 'all_data';
+
+export interface ClearDatabaseResult {
+  deletedTransactions: number;
+  deletedWithdrawals: number;
+  deletedProducts: number;
+  deletedCategories: number;
+  deletedUsers: number;
+}
+
+export async function clearDatabaseData(params: {
+  mode: DatabaseClearMode;
+  adminUserId: string;
+  adminPin: string;
+}): Promise<ClearDatabaseResult> {
+  const db = await getDatabase();
+  const adminRows = queryRows<{
+    id: string;
+    role: string;
+    pin_hash: string;
+    is_active: number;
+  }>(
+    db,
+    "SELECT id, role, pin_hash, is_active FROM users WHERE id = ? AND role = 'admin' AND is_active = 1 LIMIT 1",
+    [params.adminUserId]
+  );
+
+  const admin = adminRows[0];
+  if (!admin) {
+    throw new Error('Hanya akun Admin aktif yang dapat menghapus data database.');
+  }
+
+  const cleanPin = params.adminPin.trim();
+  if (!cleanPin) {
+    throw new Error('Masukkan PIN / Password Admin untuk konfirmasi.');
+  }
+  const pinValid = await verifyCredential(cleanPin, admin.pin_hash);
+  if (!pinValid) {
+    throw new Error('PIN / Password Admin tidak sesuai.');
+  }
+
+  const countTable = (table: string): number => {
+    const res = db.exec(`SELECT COUNT(*) FROM ${table}`);
+    return Number(res[0]?.values[0]?.[0] ?? 0);
+  };
+
+  const deletedTransactions = countTable('transactions');
+  const deletedWithdrawals = countTable('owner_withdrawals');
+  const deletedProducts = params.mode === 'all_data' ? countTable('products') : 0;
+  const deletedCategories = params.mode === 'all_data' ? countTable('categories') : 0;
+  const deletedUsers =
+    params.mode === 'all_data'
+      ? Math.max(0, countTable('users') - 1)
+      : 0;
+
+  db.run('BEGIN TRANSACTION');
+  try {
+    db.run('DELETE FROM transaction_items');
+    db.run('DELETE FROM transactions');
+    db.run('DELETE FROM owner_withdrawal_items');
+    db.run('DELETE FROM owner_withdrawals');
+    db.run('DELETE FROM security_logs');
+
+    if (params.mode === 'all_data') {
+      db.run('DELETE FROM products');
+      db.run('DELETE FROM categories');
+      db.run('DELETE FROM users WHERE id != ?', [admin.id]);
+    }
+
+    db.run(
+      "INSERT OR REPLACE INTO store_settings (key, value) VALUES ('skipAutoSeed', 'true')"
+    );
+    db.run('COMMIT');
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
+  }
+
+  try {
+    db.run('VACUUM');
+  } catch {
+    // Ignore VACUUM failures if unsupported in current transaction state
+  }
+
+  await persistDb();
+
+  return {
+    deletedTransactions,
+    deletedWithdrawals,
+    deletedProducts,
+    deletedCategories,
+    deletedUsers,
+  };
+}
+

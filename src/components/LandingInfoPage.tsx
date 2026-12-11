@@ -5,6 +5,7 @@ import {
   Bluetooth,
   Camera,
   Database,
+  FileDown,
   Fingerprint,
   Lock,
   QrCode,
@@ -92,6 +93,16 @@ export const LandingInfoPage: React.FC<LandingInfoPageProps> = ({
           <p className="mt-3 max-w-2xl text-sm leading-relaxed text-slate-600 sm:text-base">
             Seluruh transaksi, katalog barang, dan data akun tersimpan lokal di SQLite perangkat tanpa ketergantungan koneksi internet, dilengkapi pemisahan peran Admin &amp; Kasir.
           </p>
+          <div className="mt-5 flex flex-wrap items-center gap-3">
+            <a
+              href="/Panduan-Penggunaan-LokaKasir.pdf"
+              download="Panduan-Penggunaan-LokaKasir.pdf"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-teal-700 px-5 text-xs font-bold text-white shadow-sm transition hover:bg-teal-800 whitespace-nowrap shrink-0"
+            >
+              <FileDown className="h-4 w-4 shrink-0" />
+              <span>Unduh Buku Panduan PDF</span>
+            </a>
+          </div>
         </section>
 
         {/* Core Capabilities Bento */}

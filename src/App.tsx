@@ -854,6 +854,8 @@ export default function App() {
             }}
             onDatabaseReloaded={async () => {
               setCart([]);
+              setReceiptTx(null);
+              setSettleDebtTx(null);
               const { adminExists } = await loadAllData();
               if (!adminExists) {
                 setCurrentUser(null);

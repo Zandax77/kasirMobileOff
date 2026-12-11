@@ -1,10 +1,11 @@
-const CACHE_NAME = 'lokakasir-offline-v2';
+const CACHE_NAME = 'lokakasir-offline-v3';
 
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
   '/sql-wasm.wasm',
+  '/Panduan-Penggunaan-LokaKasir.pdf',
   '/icon.svg',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
