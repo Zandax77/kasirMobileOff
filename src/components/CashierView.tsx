@@ -9,6 +9,7 @@ import {
   Search,
   ShoppingBag,
   Trash2,
+  UserCheck,
   Volume2,
   X,
 } from 'lucide-react';
@@ -29,6 +30,7 @@ interface CashierViewProps {
   onOpenCheckout: () => void;
   onCallOrderReady?: (tx: Transaction) => void;
   onCallCustomName?: (label: string) => void;
+  onOpenOwnerWithdrawal?: (fromCart: boolean) => void;
 }
 
 export const CashierView: React.FC<CashierViewProps> = ({
@@ -44,6 +46,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
   onOpenCheckout,
   onCallOrderReady,
   onCallCustomName,
+  onOpenOwnerWithdrawal,
 }) => {
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -183,6 +186,16 @@ export const CashierView: React.FC<CashierViewProps> = ({
           <p className="mt-3 text-sm font-semibold text-slate-700">
             Keranjang Kosong
           </p>
+          {onOpenOwnerWithdrawal && (
+            <button
+              type="button"
+              onClick={() => onOpenOwnerWithdrawal(false)}
+              className="mt-4 inline-flex min-h-[42px] items-center gap-1.5 rounded-2xl border border-slate-200 bg-white/80 px-4 text-xs font-bold text-slate-700 transition hover:bg-white whitespace-nowrap shrink-0"
+            >
+              <UserCheck className="h-4 w-4 text-teal-700" />
+              <span>Ambil Pribadi Pemilik</span>
+            </button>
+          )}
         </div>
       ) : (
         <>
@@ -254,6 +267,19 @@ export const CashierView: React.FC<CashierViewProps> = ({
               <CreditCard className="h-4 w-4" />
               <span>Bayar</span>
             </button>
+            {onOpenOwnerWithdrawal && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileCartOpen(false);
+                  onOpenOwnerWithdrawal(true);
+                }}
+                className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-white/80 px-4 text-xs font-bold text-slate-700 transition hover:bg-white whitespace-nowrap"
+              >
+                <UserCheck className="h-4 w-4 text-teal-700" />
+                <span>Catat Ambil Pribadi Pemilik (Tanpa Omzet)</span>
+              </button>
+            )}
           </div>
         </>
       )}
@@ -291,6 +317,18 @@ export const CashierView: React.FC<CashierViewProps> = ({
                   {waitingCallCount}
                 </span>
               )}
+            </button>
+          )}
+          {onOpenOwnerWithdrawal && (
+            <button
+              type="button"
+              onClick={() => onOpenOwnerWithdrawal(cart.length > 0)}
+              aria-label="Catat pengambilan pribadi pemilik"
+              title="Catat pengambilan produk untuk keperluan pribadi pemilik toko"
+              className="ios-glass-subtle inline-flex min-h-[46px] min-w-[46px] items-center justify-center gap-1.5 rounded-2xl px-3 text-xs font-bold text-slate-800 transition hover:bg-white active:scale-[0.98] whitespace-nowrap shrink-0"
+            >
+              <UserCheck className="h-4 w-4 text-teal-700" />
+              <span className="hidden xl:inline">Ambil Pribadi</span>
             </button>
           )}
           <button

@@ -9,6 +9,7 @@ import {
   QrCode,
   Search,
   Trash2,
+  UserCheck,
   UtensilsCrossed,
 } from 'lucide-react';
 import type { Category, Product } from '../types/pos';
@@ -30,6 +31,7 @@ interface ProductsViewProps {
   onUpdateCategory: (id: string, name: string) => Promise<void>;
   onDeleteCategory: (id: string) => Promise<void>;
   onOpenScannerLookup: () => void;
+  onOpenOwnerWithdrawal?: (initialProduct?: Product) => void;
 }
 
 export const ProductsView: React.FC<ProductsViewProps> = ({
@@ -44,6 +46,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   onUpdateCategory,
   onDeleteCategory,
   onOpenScannerLookup,
+  onOpenOwnerWithdrawal,
 }) => {
   const [search, setSearch] = useState('');
   const [filterCat, setFilterCat] = useState('all');
@@ -105,7 +108,17 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenOwnerWithdrawal && (
+            <button
+              type="button"
+              onClick={() => onOpenOwnerWithdrawal()}
+              className="ios-glass-subtle inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl px-3.5 text-xs font-bold text-slate-800 hover:bg-white/90 whitespace-nowrap shrink-0"
+            >
+              <UserCheck className="h-4 w-4 text-teal-700" />
+              <span>Ambil Pribadi</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowCatManager((v) => !v)}
@@ -433,6 +446,18 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   </div>
                 ) : (
                   <div className="flex items-center gap-1">
+                    {onOpenOwnerWithdrawal && (
+                      <button
+                        type="button"
+                        disabled={product.stock <= 0}
+                        onClick={() => onOpenOwnerWithdrawal(product)}
+                        aria-label={`Ambil pribadi ${product.name}`}
+                        title="Ambil untuk keperluan pribadi pemilik"
+                        className="flex h-10 w-10 items-center justify-center rounded-xl text-teal-700 hover:bg-teal-50 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <UserCheck className="h-4 w-4" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onEditProduct(product)}

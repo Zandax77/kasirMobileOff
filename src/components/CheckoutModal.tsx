@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Banknote,
   BellRing,
+  CalendarClock,
   Camera,
   CheckCircle2,
   CreditCard,
@@ -23,8 +24,11 @@ import type {
   VerificationMethod,
 } from '../types/pos';
 import {
+  addDaysToDateString,
   buildDynamicQrisPayload,
   formatRupiah,
+  formatShortDateID,
+  getLocalDateString,
   playNonCashReceivedSound,
 } from '../utils/format';
 import {
@@ -51,6 +55,7 @@ interface CheckoutModalProps {
     discount: number;
     customerName: string;
     note: string;
+    dueDate: string;
     requiresCall: boolean;
     nonCashPreConfirmed?: boolean;
   }) => Promise<void>;
@@ -65,6 +70,7 @@ const PAYMENT_OPTIONS: Array<{
   { id: 'qris', label: 'QRIS', icon: QrCode },
   { id: 'ewallet', label: 'E-Wallet', icon: Smartphone },
   { id: 'transfer', label: 'Transfer', icon: CreditCard },
+  { id: 'hutang', label: 'Hutang', icon: CalendarClock },
 ];
 
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
@@ -79,6 +85,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('tunai');
   const [discountInput, setDiscountInput] = useState('');
   const [paidInput, setPaidInput] = useState('');
+  const [dpInput, setDpInput] = useState('');
+  const [dueDate, setDueDate] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [note, setNote] = useState('');
   const [qrisDataUrl, setQrisDataUrl] = useState<string>('');
@@ -89,6 +97,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [nonCashConfirmed, setNonCashConfirmed] = useState(false);
   const [requiresCall, setRequiresCall] = useState(true);
 
+  const todayStr = getLocalDateString();
   const isNativeBiometric = isAndroidBiometricBridgeAvailable();
   const androidBioStatus = isNativeBiometric
     ? getAndroidBiometricStatus()
@@ -120,13 +129,25 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const paidAmount =
     paymentMethod === 'tunai'
       ? Number(paidInput.replace(/\D/g, '')) || 0
+      : paymentMethod === 'hutang'
+      ? Math.min(total, Math.max(0, Number(dpInput.replace(/\D/g, '')) || 0))
       : total;
-  const changeAmount = Math.max(0, paidAmount - total);
-  const canConfirmCash = paymentMethod !== 'tunai' || paidAmount >= total;
+  const changeAmount =
+    paymentMethod === 'tunai' ? Math.max(0, paidAmount - total) : 0;
+  const deferredRemaining =
+    paymentMethod === 'hutang' ? Math.max(0, total - paidAmount) : 0;
+  const isHutangValid =
+    paymentMethod !== 'hutang' ||
+    (customerName.trim().length > 0 && /^\d{4}-\d{2}-\d{2}$/.test(dueDate));
+  const canConfirmPayment =
+    (paymentMethod !== 'tunai' || paidAmount >= total) && isHutangValid;
 
   useEffect(() => {
     if (isOpen) {
+      const today = getLocalDateString();
       setPaidInput(String(total));
+      setDpInput('0');
+      setDueDate(addDaysToDateString(today, 7));
       setDiscountInput('');
       setCustomerName('');
       setNote('');
@@ -200,8 +221,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         discount,
         customerName,
         note,
+        dueDate: paymentMethod === 'hutang' ? dueDate : '',
         requiresCall,
-        nonCashPreConfirmed: paymentMethod !== 'tunai' ? nonCashConfirmed : false,
+        nonCashPreConfirmed:
+          paymentMethod !== 'tunai' && paymentMethod !== 'hutang'
+            ? nonCashConfirmed
+            : false,
       });
     } finally {
       setIsSubmitting(false);
@@ -218,7 +243,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canConfirmCash || isSubmitting || items.length === 0) return;
+    if (!canConfirmPayment || isSubmitting || items.length === 0) return;
 
     if (requiresBiometricCheckout && verifyStep === 'none') {
       setVerifyError(null);
@@ -421,18 +446,21 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             <label className="mb-2 block text-xs font-semibold text-slate-700">
               Pilih Metode Pembayaran
             </label>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
               {PAYMENT_OPTIONS.map((opt) => {
                 const Icon = opt.icon;
                 const active = paymentMethod === opt.id;
+                const isHutangOpt = opt.id === 'hutang';
                 return (
                   <button
                     key={opt.id}
                     type="button"
                     onClick={() => setPaymentMethod(opt.id)}
-                    className={`flex min-h-[52px] flex-col items-center justify-center gap-1 rounded-2xl border px-3 py-2 text-xs font-semibold transition ${
+                    className={`flex min-h-[52px] flex-col items-center justify-center gap-1 rounded-2xl border px-2 py-2 text-xs font-semibold transition ${
                       active
-                        ? 'border-teal-700 bg-teal-700 text-white shadow-sm'
+                        ? isHutangOpt
+                          ? 'border-amber-600 bg-amber-600 text-white shadow-sm'
+                          : 'border-teal-700 bg-teal-700 text-white shadow-sm'
                         : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                     }`}
                   >
@@ -478,12 +506,107 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <span className="text-sm font-semibold text-slate-700">Kembalian</span>
                 <span
                   className={`font-mono text-lg font-bold ${
-                    canConfirmCash ? 'text-teal-700' : 'text-rose-700'
+                    paidAmount >= total ? 'text-teal-700' : 'text-rose-700'
                   }`}
                 >
-                  {canConfirmCash
+                  {paidAmount >= total
                     ? formatRupiah(changeAmount)
                     : `Kurang ${formatRupiah(total - paidAmount)}`}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {paymentMethod === 'hutang' && (
+            <div className="space-y-3.5 rounded-2xl border border-amber-200 bg-amber-50/75 p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <CalendarClock className="h-4 w-4 text-amber-700 shrink-0" />
+                  <span className="text-xs font-bold text-amber-950">
+                    Pembayaran Ditunda (Terhutang / Tempo)
+                  </span>
+                </div>
+                <span className="font-mono text-xs font-bold text-amber-800">
+                  {formatRupiah(total)}
+                </span>
+              </div>
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-slate-800">
+                    Tanggal Kesepakatan Bayar *
+                  </label>
+                  {dueDate && (
+                    <span className="text-[11px] font-semibold text-amber-800">
+                      {formatShortDateID(dueDate)}
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="date"
+                  required
+                  min={todayStr}
+                  value={dueDate}
+                  onChange={(e) => setDueDate(e.target.value)}
+                  className="min-h-[44px] w-full rounded-xl border border-amber-300 bg-white px-3.5 font-mono text-sm font-bold text-slate-900 focus:border-amber-600 focus:outline-none"
+                />
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {[
+                    { label: 'Besok', days: 1 },
+                    { label: '+3 Hari', days: 3 },
+                    { label: '+7 Hari', days: 7 },
+                    { label: '+14 Hari', days: 14 },
+                    { label: '+30 Hari', days: 30 },
+                  ].map((preset) => {
+                    const target = addDaysToDateString(todayStr, preset.days);
+                    const selected = dueDate === target;
+                    return (
+                      <button
+                        key={preset.days}
+                        type="button"
+                        onClick={() => setDueDate(target)}
+                        className={`min-h-[36px] rounded-xl border px-2.5 text-xs font-semibold transition whitespace-nowrap ${
+                          selected
+                            ? 'border-amber-700 bg-amber-700 text-white'
+                            : 'border-amber-200 bg-white text-amber-900 hover:bg-amber-100/70'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="text-xs font-semibold text-slate-800">
+                    Uang Muka / DP (Rp, Opsional)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setDpInput('0')}
+                    className="text-[11px] font-semibold text-amber-800 hover:underline"
+                  >
+                    Tanpa DP (Rp 0)
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={dpInput}
+                  onChange={(e) => setDpInput(e.target.value.replace(/\D/g, ''))}
+                  placeholder="0"
+                  className="min-h-[44px] w-full rounded-xl border border-amber-200 bg-white px-3.5 font-mono text-sm font-bold tabular-nums text-slate-900 focus:border-amber-600 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-between border-t border-amber-200/80 pt-2.5">
+                <span className="text-xs font-semibold text-amber-950">
+                  Sisa Terhutang Dicatat
+                </span>
+                <span className="font-mono text-base font-bold tabular-nums text-amber-800">
+                  {formatRupiah(deferredRemaining)}
                 </span>
               </div>
             </div>
@@ -610,14 +733,25 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Nama Pelanggan (Opsional)
+                {paymentMethod === 'hutang'
+                  ? 'Nama Pelanggan * (Wajib untuk Hutang)'
+                  : 'Nama Pelanggan (Opsional)'}
               </label>
               <input
                 type="text"
+                required={paymentMethod === 'hutang'}
                 value={customerName}
                 onChange={(e) => setCustomerName(e.target.value)}
-                placeholder="Umum / Meja 3"
-                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+                placeholder={
+                  paymentMethod === 'hutang'
+                    ? 'Isi nama pelanggan / penanggung jawab'
+                    : 'Umum / Meja 3'
+                }
+                className={`min-h-[44px] w-full rounded-xl border px-3.5 text-sm text-slate-900 focus:outline-none ${
+                  paymentMethod === 'hutang' && !customerName.trim()
+                    ? 'border-amber-400 bg-amber-50/40 focus:border-amber-600 focus:bg-white'
+                    : 'border-slate-200 bg-slate-50 focus:border-teal-700 focus:bg-white'
+                }`}
               />
             </div>
           </div>
@@ -678,10 +812,19 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
         {/* Footer Confirm */}
         <div className="border-t border-slate-200 bg-white p-4">
+          {paymentMethod === 'hutang' && !isHutangValid && (
+            <p className="mb-2 text-center text-xs font-medium text-amber-800">
+              Isi Nama Pelanggan dan pilih Tanggal Kesepakatan Bayar terlebih dahulu.
+            </p>
+          )}
           <button
             type="submit"
-            disabled={!canConfirmCash || isSubmitting}
-            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-5 py-3 text-sm font-bold text-white transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300"
+            disabled={!canConfirmPayment || isSubmitting}
+            className={`flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-bold text-white transition disabled:cursor-not-allowed disabled:bg-slate-300 ${
+              paymentMethod === 'hutang'
+                ? 'bg-amber-600 hover:bg-amber-700'
+                : 'bg-teal-700 hover:bg-teal-800'
+            }`}
           >
             {requiresBiometricCheckout ? (
               <ShieldCheck className="h-5 w-5" />
@@ -692,7 +835,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               {isSubmitting
                 ? 'Menyimpan Transaksi...'
                 : requiresBiometricCheckout
-                ? `Verifikasi & Bayar · ${formatRupiah(total)}`
+                ? `Verifikasi & Simpan · ${formatRupiah(total)}`
+                : paymentMethod === 'hutang'
+                ? `Catat Terhutang · ${formatRupiah(deferredRemaining)}`
                 : `Selesaikan & Cetak Struk · ${formatRupiah(total)}`}
             </span>
           </button>

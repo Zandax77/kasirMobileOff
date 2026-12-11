@@ -5,7 +5,10 @@ import type {
   DailyReportData,
   DailyRevenuePoint,
   HourlyRevenuePoint,
+  OwnerWithdrawal,
+  OwnerWithdrawalItem,
   PaymentMethod,
+  PaymentStatus,
   Product,
   SecurityLogEntry,
   StoreSettings,
@@ -115,6 +118,10 @@ function createSchema(db: Database): void {
       payment_method TEXT NOT NULL,
       paid_amount INTEGER NOT NULL,
       change_amount INTEGER DEFAULT 0,
+      payment_status TEXT DEFAULT 'paid',
+      due_date TEXT DEFAULT '',
+      paid_at TEXT DEFAULT '',
+      settled_method TEXT DEFAULT '',
       customer_name TEXT DEFAULT '',
       note TEXT DEFAULT '',
       status TEXT DEFAULT 'completed',
@@ -167,6 +174,37 @@ function createSchema(db: Database): void {
       photo_data TEXT DEFAULT '',
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS owner_withdrawals (
+      id TEXT PRIMARY KEY,
+      withdrawal_number TEXT UNIQUE NOT NULL,
+      created_at TEXT NOT NULL,
+      local_date TEXT NOT NULL,
+      total_items INTEGER NOT NULL,
+      total_cost INTEGER NOT NULL,
+      total_retail INTEGER NOT NULL,
+      taken_by TEXT NOT NULL,
+      recorded_by TEXT DEFAULT '',
+      note TEXT DEFAULT '',
+      status TEXT DEFAULT 'completed'
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_owner_withdrawals_date ON owner_withdrawals(local_date);
+
+    CREATE TABLE IF NOT EXISTS owner_withdrawal_items (
+      id TEXT PRIMARY KEY,
+      withdrawal_id TEXT NOT NULL,
+      product_id TEXT,
+      product_name TEXT NOT NULL,
+      unit TEXT DEFAULT 'pcs',
+      qty INTEGER NOT NULL,
+      cost_price INTEGER DEFAULT 0,
+      retail_price INTEGER NOT NULL,
+      cost_subtotal INTEGER NOT NULL,
+      retail_subtotal INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_owner_withdrawal_items_wid ON owner_withdrawal_items(withdrawal_id);
   `);
 
   const prodCols = queryRows<{ name: string }>(
@@ -224,6 +262,32 @@ function createSchema(db: Database): void {
        )`
     );
   }
+  if (!txCols.some((c) => c.name === 'payment_status')) {
+    db.run(
+      "ALTER TABLE transactions ADD COLUMN payment_status TEXT DEFAULT 'paid'"
+    );
+  }
+  if (!txCols.some((c) => c.name === 'due_date')) {
+    db.run(
+      "ALTER TABLE transactions ADD COLUMN due_date TEXT DEFAULT ''"
+    );
+  }
+  if (!txCols.some((c) => c.name === 'paid_at')) {
+    db.run(
+      "ALTER TABLE transactions ADD COLUMN paid_at TEXT DEFAULT ''"
+    );
+    db.run(
+      "UPDATE transactions SET paid_at = created_at WHERE COALESCE(payment_status, 'paid') = 'paid' AND (paid_at IS NULL OR paid_at = '')"
+    );
+  }
+  if (!txCols.some((c) => c.name === 'settled_method')) {
+    db.run(
+      "ALTER TABLE transactions ADD COLUMN settled_method TEXT DEFAULT ''"
+    );
+  }
+  db.run(
+    'CREATE INDEX IF NOT EXISTS idx_transactions_payment_status ON transactions(payment_status, due_date)'
+  );
 }
 
 function seedInitialData(db: Database): void {
@@ -815,7 +879,80 @@ export interface CreateTransactionInput {
   paidAmount: number;
   customerName: string;
   note: string;
+  dueDate?: string;
   requiresCall?: boolean;
+}
+
+interface RawTransactionRow {
+  id: string;
+  receipt_number: string;
+  created_at: string;
+  local_date: string;
+  subtotal: number;
+  discount: number;
+  total: number;
+  payment_method: PaymentMethod;
+  paid_amount: number;
+  change_amount: number;
+  payment_status?: string | null;
+  due_date?: string | null;
+  paid_at?: string | null;
+  settled_method?: string | null;
+  customer_name: string;
+  note: string;
+  status: 'completed' | 'void';
+  requires_call: number | null;
+  order_ready_at: string | null;
+}
+
+function hydrateTransactionRow(db: Database, r: RawTransactionRow): Transaction {
+  const itemsRows = queryRows<{
+    id: string;
+    transaction_id: string;
+    product_id: string | null;
+    product_name: string;
+    qty: number;
+    price: number;
+    cost_price: number;
+    subtotal: number;
+    requires_preparation: number | null;
+  }>(db, 'SELECT * FROM transaction_items WHERE transaction_id = ?', [r.id]);
+
+  const paymentStatus: PaymentStatus =
+    r.payment_status === 'unpaid' ? 'unpaid' : 'paid';
+
+  return {
+    id: r.id,
+    receiptNumber: r.receipt_number,
+    createdAt: r.created_at,
+    localDate: r.local_date,
+    subtotal: Number(r.subtotal),
+    discount: Number(r.discount),
+    total: Number(r.total),
+    paymentMethod: r.payment_method,
+    paidAmount: Number(r.paid_amount),
+    changeAmount: Number(r.change_amount),
+    paymentStatus,
+    dueDate: r.due_date || '',
+    paidAt: r.paid_at || '',
+    settledMethod: r.settled_method || '',
+    customerName: r.customer_name || '',
+    note: r.note || '',
+    status: r.status,
+    requiresCall: Number(r.requires_call ?? 1) === 1,
+    orderReadyAt: r.order_ready_at || '',
+    items: itemsRows.map((it) => ({
+      id: it.id,
+      transactionId: it.transaction_id,
+      productId: it.product_id,
+      productName: it.product_name,
+      qty: Number(it.qty),
+      price: Number(it.price),
+      costPrice: Number(it.cost_price),
+      subtotal: Number(it.subtotal),
+      requiresPreparation: Number(it.requires_preparation ?? 1) === 1,
+    })),
+  };
 }
 
 export async function createTransaction(
@@ -836,12 +973,33 @@ export async function createTransaction(
   );
   const discount = Math.min(subtotal, Math.max(0, Math.round(input.discount)));
   const total = Math.max(0, subtotal - discount);
-  const paidAmount =
-    input.paymentMethod === 'tunai'
-      ? Math.max(total, Math.round(input.paidAmount))
-      : total;
+
+  const isDeferred = input.paymentMethod === 'hutang';
+  const cleanCustomer = input.customerName.trim();
+  const cleanDueDate = (input.dueDate || '').trim();
+
+  if (isDeferred) {
+    if (!cleanCustomer) {
+      throw new Error('Nama pelanggan wajib diisi untuk pembayaran ditunda (hutang).');
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDueDate)) {
+      throw new Error('Tanggal kesepakatan jatuh tempo wajib dipilih.');
+    }
+  }
+
+  const paidAmount = isDeferred
+    ? Math.min(total, Math.max(0, Math.round(input.paidAmount)))
+    : input.paymentMethod === 'tunai'
+    ? Math.max(total, Math.round(input.paidAmount))
+    : total;
   const changeAmount =
     input.paymentMethod === 'tunai' ? Math.max(0, paidAmount - total) : 0;
+
+  const paymentStatus: PaymentStatus =
+    isDeferred && paidAmount < total ? 'unpaid' : 'paid';
+  const paidAt = paymentStatus === 'paid' ? createdAt : '';
+  const dueDate = isDeferred ? cleanDueDate : '';
+  const settledMethod = '';
 
   const requiresCall =
     input.requiresCall !== undefined
@@ -854,8 +1012,8 @@ export async function createTransaction(
   try {
     db.run(
       `INSERT INTO transactions
-      (id, receipt_number, created_at, local_date, subtotal, discount, total, payment_method, paid_amount, change_amount, customer_name, note, status, requires_call, order_ready_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, '')`,
+      (id, receipt_number, created_at, local_date, subtotal, discount, total, payment_method, paid_amount, change_amount, payment_status, due_date, paid_at, settled_method, customer_name, note, status, requires_call, order_ready_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, '')`,
       [
         txId,
         receiptNumber,
@@ -867,7 +1025,11 @@ export async function createTransaction(
         input.paymentMethod,
         paidAmount,
         changeAmount,
-        input.customerName.trim(),
+        paymentStatus,
+        dueDate,
+        paidAt,
+        settledMethod,
+        cleanCustomer,
         input.note.trim(),
         requiresCall ? 1 : 0,
       ]
@@ -927,7 +1089,11 @@ export async function createTransaction(
       paymentMethod: input.paymentMethod,
       paidAmount,
       changeAmount,
-      customerName: input.customerName.trim(),
+      paymentStatus,
+      dueDate,
+      paidAt,
+      settledMethod,
+      customerName: cleanCustomer,
       note: input.note.trim(),
       status: 'completed',
       requiresCall,
@@ -987,6 +1153,320 @@ export async function markTransactionOrderReady(txId: string): Promise<string> {
   return readyAt;
 }
 
+export async function getUnpaidTransactions(): Promise<Transaction[]> {
+  const db = await getDatabase();
+  const rows = queryRows<RawTransactionRow>(
+    db,
+    `SELECT * FROM transactions
+     WHERE status = 'completed' AND COALESCE(payment_status, 'paid') = 'unpaid'
+     ORDER BY CASE WHEN due_date = '' THEN '9999-12-31' ELSE due_date END ASC, created_at ASC`
+  );
+  return rows.map((r) => hydrateTransactionRow(db, r));
+}
+
+export async function settleDeferredTransaction(params: {
+  txId: string;
+  payAmount: number;
+  method: Exclude<PaymentMethod, 'hutang'>;
+}): Promise<Transaction | null> {
+  const db = await getDatabase();
+  const rows = queryRows<RawTransactionRow>(
+    db,
+    'SELECT * FROM transactions WHERE id = ? LIMIT 1',
+    [params.txId]
+  );
+  const existing = rows[0];
+  if (!existing || existing.status === 'void') return null;
+
+  const total = Number(existing.total);
+  const prevPaid = Number(existing.paid_amount);
+  const addition = Math.max(0, Math.round(params.payAmount));
+  if (addition <= 0 && prevPaid < total) {
+    throw new Error('Nominal pembayaran harus lebih dari Rp 0.');
+  }
+
+  const nextPaid = Math.min(total, prevPaid + addition);
+  const isNowPaid = nextPaid >= total;
+  const nowIso = new Date().toISOString();
+
+  db.run(
+    `UPDATE transactions
+     SET paid_amount = ?,
+         payment_status = ?,
+         paid_at = ?,
+         settled_method = ?
+     WHERE id = ?`,
+    [
+      nextPaid,
+      isNowPaid ? 'paid' : 'unpaid',
+      isNowPaid ? nowIso : existing.paid_at || '',
+      params.method,
+      params.txId,
+    ]
+  );
+  await persistDb();
+
+  const updatedRows = queryRows<RawTransactionRow>(
+    db,
+    'SELECT * FROM transactions WHERE id = ? LIMIT 1',
+    [params.txId]
+  );
+  return updatedRows[0] ? hydrateTransactionRow(db, updatedRows[0]) : null;
+}
+
+// --- OWNER PERSONAL PRODUCT WITHDRAWAL (PRIVE BARANG PEMILIK) ---
+
+interface RawOwnerWithdrawalRow {
+  id: string;
+  withdrawal_number: string;
+  created_at: string;
+  local_date: string;
+  total_items: number;
+  total_cost: number;
+  total_retail: number;
+  taken_by: string;
+  recorded_by: string;
+  note: string;
+  status: 'completed' | 'void';
+}
+
+function hydrateOwnerWithdrawalRow(
+  db: Database,
+  r: RawOwnerWithdrawalRow
+): OwnerWithdrawal {
+  const itemRows = queryRows<{
+    id: string;
+    withdrawal_id: string;
+    product_id: string | null;
+    product_name: string;
+    unit: string | null;
+    qty: number;
+    cost_price: number;
+    retail_price: number;
+    cost_subtotal: number;
+    retail_subtotal: number;
+  }>(db, 'SELECT * FROM owner_withdrawal_items WHERE withdrawal_id = ?', [r.id]);
+
+  return {
+    id: r.id,
+    withdrawalNumber: r.withdrawal_number,
+    createdAt: r.created_at,
+    localDate: r.local_date,
+    totalItems: Number(r.total_items),
+    totalCost: Number(r.total_cost),
+    totalRetail: Number(r.total_retail),
+    takenBy: r.taken_by || 'Pemilik Toko',
+    recordedBy: r.recorded_by || '',
+    note: r.note || '',
+    status: r.status === 'void' ? 'void' : 'completed',
+    items: itemRows.map((it) => ({
+      id: it.id,
+      withdrawalId: it.withdrawal_id,
+      productId: it.product_id,
+      productName: it.product_name,
+      unit: it.unit || 'pcs',
+      qty: Number(it.qty),
+      costPrice: Number(it.cost_price),
+      retailPrice: Number(it.retail_price),
+      costSubtotal: Number(it.cost_subtotal),
+      retailSubtotal: Number(it.retail_subtotal),
+    })),
+  };
+}
+
+export async function createOwnerWithdrawal(input: {
+  items: CartItem[];
+  takenBy: string;
+  recordedBy?: string;
+  note: string;
+}): Promise<OwnerWithdrawal> {
+  if (input.items.length === 0) {
+    throw new Error('Pilih minimal 1 produk yang akan diambil.');
+  }
+
+  const db = await getDatabase();
+  const now = new Date();
+  const createdAt = now.toISOString();
+  const localDate = getLocalDateString(now);
+
+  const cleanTakenBy = input.takenBy.trim() || 'Pemilik Toko';
+  const cleanRecordedBy = (input.recordedBy || '').trim();
+  const cleanNote = input.note.trim();
+
+  // Validate stock from current DB state
+  for (const cartItem of input.items) {
+    if (cartItem.qty <= 0) {
+      throw new Error(`Jumlah pengambilan ${cartItem.product.name} harus minimal 1.`);
+    }
+    const stockRow = queryRows<{ stock: number; name: string }>(
+      db,
+      'SELECT stock, name FROM products WHERE id = ? LIMIT 1',
+      [cartItem.product.id]
+    )[0];
+    if (!stockRow) {
+      throw new Error(`Produk "${cartItem.product.name}" tidak ditemukan.`);
+    }
+    if (Number(stockRow.stock) < cartItem.qty) {
+      throw new Error(
+        `Stok ${stockRow.name} tidak mencukupi (tersisa ${stockRow.stock}).`
+      );
+    }
+  }
+
+  const countRes = db.exec('SELECT COUNT(*) FROM owner_withdrawals');
+  const nextNum = Number(countRes[0]?.values[0]?.[0] ?? 0) + 1;
+  const withdrawalNumber = `PRV-${String(nextNum).padStart(4, '0')}`;
+  const withdrawalId = generateId('prv');
+
+  const totalItems = input.items.reduce((sum, it) => sum + it.qty, 0);
+  const totalCost = input.items.reduce(
+    (sum, it) => sum + it.product.costPrice * it.qty,
+    0
+  );
+  const totalRetail = input.items.reduce(
+    (sum, it) => sum + it.product.price * it.qty,
+    0
+  );
+
+  db.run('BEGIN TRANSACTION');
+  try {
+    db.run(
+      `INSERT INTO owner_withdrawals
+      (id, withdrawal_number, created_at, local_date, total_items, total_cost, total_retail, taken_by, recorded_by, note, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed')`,
+      [
+        withdrawalId,
+        withdrawalNumber,
+        createdAt,
+        localDate,
+        totalItems,
+        totalCost,
+        totalRetail,
+        cleanTakenBy,
+        cleanRecordedBy,
+        cleanNote,
+      ]
+    );
+
+    const items: OwnerWithdrawalItem[] = [];
+    for (const cartItem of input.items) {
+      const itemId = generateId('prvi');
+      const costSub = cartItem.product.costPrice * cartItem.qty;
+      const retailSub = cartItem.product.price * cartItem.qty;
+      db.run(
+        `INSERT INTO owner_withdrawal_items
+        (id, withdrawal_id, product_id, product_name, unit, qty, cost_price, retail_price, cost_subtotal, retail_subtotal)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          itemId,
+          withdrawalId,
+          cartItem.product.id,
+          cartItem.product.name,
+          cartItem.product.unit || 'pcs',
+          cartItem.qty,
+          cartItem.product.costPrice,
+          cartItem.product.price,
+          costSub,
+          retailSub,
+        ]
+      );
+
+      db.run(
+        'UPDATE products SET stock = MAX(0, stock - ?), updated_at = ? WHERE id = ?',
+        [cartItem.qty, createdAt, cartItem.product.id]
+      );
+
+      items.push({
+        id: itemId,
+        withdrawalId,
+        productId: cartItem.product.id,
+        productName: cartItem.product.name,
+        unit: cartItem.product.unit || 'pcs',
+        qty: cartItem.qty,
+        costPrice: cartItem.product.costPrice,
+        retailPrice: cartItem.product.price,
+        costSubtotal: costSub,
+        retailSubtotal: retailSub,
+      });
+    }
+
+    db.run('COMMIT');
+    await persistDb();
+
+    return {
+      id: withdrawalId,
+      withdrawalNumber,
+      createdAt,
+      localDate,
+      totalItems,
+      totalCost,
+      totalRetail,
+      takenBy: cleanTakenBy,
+      recordedBy: cleanRecordedBy,
+      note: cleanNote,
+      status: 'completed',
+      items,
+    };
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
+  }
+}
+
+export async function getOwnerWithdrawals(
+  date?: string
+): Promise<OwnerWithdrawal[]> {
+  const db = await getDatabase();
+  const rows = date
+    ? queryRows<RawOwnerWithdrawalRow>(
+        db,
+        'SELECT * FROM owner_withdrawals WHERE local_date = ? ORDER BY created_at DESC',
+        [date]
+      )
+    : queryRows<RawOwnerWithdrawalRow>(
+        db,
+        'SELECT * FROM owner_withdrawals ORDER BY created_at DESC LIMIT 100'
+      );
+  return rows.map((r) => hydrateOwnerWithdrawalRow(db, r));
+}
+
+export async function voidOwnerWithdrawal(withdrawalId: string): Promise<void> {
+  const db = await getDatabase();
+  const rows = queryRows<{ status: string }>(
+    db,
+    'SELECT status FROM owner_withdrawals WHERE id = ?',
+    [withdrawalId]
+  );
+  if (!rows[0] || rows[0].status === 'void') return;
+
+  const items = queryRows<{ product_id: string | null; qty: number }>(
+    db,
+    'SELECT product_id, qty FROM owner_withdrawal_items WHERE withdrawal_id = ?',
+    [withdrawalId]
+  );
+
+  const now = new Date().toISOString();
+  db.run('BEGIN TRANSACTION');
+  try {
+    db.run("UPDATE owner_withdrawals SET status = 'void' WHERE id = ?", [
+      withdrawalId,
+    ]);
+    for (const item of items) {
+      if (item.product_id) {
+        db.run(
+          'UPDATE products SET stock = stock + ?, updated_at = ? WHERE id = ?',
+          [item.qty, now, item.product_id]
+        );
+      }
+    }
+    db.run('COMMIT');
+    await persistDb();
+  } catch (err) {
+    db.run('ROLLBACK');
+    throw err;
+  }
+}
+
 export async function findTransactionByReceiptNumber(
   rawQuery: string
 ): Promise<Transaction | null> {
@@ -1002,23 +1482,7 @@ export async function findTransactionByReceiptNumber(
     ? `INV-${invMatch[1].padStart(4, '0')}`
     : upper;
 
-  const txRows = queryRows<{
-    id: string;
-    receipt_number: string;
-    created_at: string;
-    local_date: string;
-    subtotal: number;
-    discount: number;
-    total: number;
-    payment_method: PaymentMethod;
-    paid_amount: number;
-    change_amount: number;
-    customer_name: string;
-    note: string;
-    status: 'completed' | 'void';
-    requires_call: number | null;
-    order_ready_at: string | null;
-  }>(
+  const txRows = queryRows<RawTransactionRow>(
     db,
     `SELECT * FROM transactions
      WHERE UPPER(receipt_number) = ? OR UPPER(receipt_number) = ? OR id = ?
@@ -1029,116 +1493,21 @@ export async function findTransactionByReceiptNumber(
 
   const r = txRows[0];
   if (!r) return null;
-
-  const itemsRows = queryRows<{
-    id: string;
-    transaction_id: string;
-    product_id: string | null;
-    product_name: string;
-    qty: number;
-    price: number;
-    cost_price: number;
-    subtotal: number;
-    requires_preparation: number | null;
-  }>(db, 'SELECT * FROM transaction_items WHERE transaction_id = ?', [r.id]);
-
-  return {
-    id: r.id,
-    receiptNumber: r.receipt_number,
-    createdAt: r.created_at,
-    localDate: r.local_date,
-    subtotal: Number(r.subtotal),
-    discount: Number(r.discount),
-    total: Number(r.total),
-    paymentMethod: r.payment_method,
-    paidAmount: Number(r.paid_amount),
-    changeAmount: Number(r.change_amount),
-    customerName: r.customer_name || '',
-    note: r.note || '',
-    status: r.status,
-    requiresCall: Number(r.requires_call ?? 1) === 1,
-    orderReadyAt: r.order_ready_at || '',
-    items: itemsRows.map((it) => ({
-      id: it.id,
-      transactionId: it.transaction_id,
-      productId: it.product_id,
-      productName: it.product_name,
-      qty: Number(it.qty),
-      price: Number(it.price),
-      costPrice: Number(it.cost_price),
-      subtotal: Number(it.subtotal),
-      requiresPreparation: Number(it.requires_preparation ?? 1) === 1,
-    })),
-  };
+  return hydrateTransactionRow(db, r);
 }
 
 export async function getDailyReport(date: string): Promise<DailyReportData> {
   const db = await getDatabase();
 
-  const txRows = queryRows<{
-    id: string;
-    receipt_number: string;
-    created_at: string;
-    local_date: string;
-    subtotal: number;
-    discount: number;
-    total: number;
-    payment_method: PaymentMethod;
-    paid_amount: number;
-    change_amount: number;
-    customer_name: string;
-    note: string;
-    status: 'completed' | 'void';
-    requires_call: number | null;
-    order_ready_at: string | null;
-  }>(
+  const txRows = queryRows<RawTransactionRow>(
     db,
     'SELECT * FROM transactions WHERE local_date = ? ORDER BY created_at DESC',
     [date]
   );
 
-  const transactions: Transaction[] = txRows.map((r) => {
-    const itemsRows = queryRows<{
-      id: string;
-      transaction_id: string;
-      product_id: string | null;
-      product_name: string;
-      qty: number;
-      price: number;
-      cost_price: number;
-      subtotal: number;
-      requires_preparation: number | null;
-    }>(db, 'SELECT * FROM transaction_items WHERE transaction_id = ?', [r.id]);
-
-    return {
-      id: r.id,
-      receiptNumber: r.receipt_number,
-      createdAt: r.created_at,
-      localDate: r.local_date,
-      subtotal: Number(r.subtotal),
-      discount: Number(r.discount),
-      total: Number(r.total),
-      paymentMethod: r.payment_method,
-      paidAmount: Number(r.paid_amount),
-      changeAmount: Number(r.change_amount),
-      customerName: r.customer_name || '',
-      note: r.note || '',
-      status: r.status,
-      requiresCall: Number(r.requires_call ?? 1) === 1,
-      orderReadyAt: r.order_ready_at || '',
-      items: itemsRows.map((it) => ({
-        id: it.id,
-        transactionId: it.transaction_id,
-        productId: it.product_id,
-        productName: it.product_name,
-        qty: Number(it.qty),
-        price: Number(it.price),
-        costPrice: Number(it.cost_price),
-        subtotal: Number(it.subtotal),
-        requiresPreparation: Number(it.requires_preparation ?? 1) === 1,
-      })),
-    };
-  });
+  const transactions: Transaction[] = txRows.map((r) =>
+    hydrateTransactionRow(db, r)
+  );
 
   const completed = transactions.filter((t) => t.status === 'completed');
 
@@ -1147,16 +1516,23 @@ export async function getDailyReport(date: string): Promise<DailyReportData> {
     qris: { count: 0, total: 0 },
     transfer: { count: 0, total: 0 },
     ewallet: { count: 0, total: 0 },
+    hutang: { count: 0, total: 0 },
   };
 
   let totalRevenue = 0;
   let totalCost = 0;
   let totalDiscount = 0;
   let itemsSold = 0;
+  let unpaidCount = 0;
+  let unpaidTotal = 0;
 
   for (const tx of completed) {
     totalRevenue += tx.total;
     totalDiscount += tx.discount;
+    if (tx.paymentStatus === 'unpaid') {
+      unpaidCount += 1;
+      unpaidTotal += Math.max(0, tx.total - tx.paidAmount);
+    }
     const pm = byPaymentMethod[tx.paymentMethod];
     if (pm) {
       pm.count += 1;
@@ -1290,12 +1666,43 @@ export async function getDailyReport(date: string): Promise<DailyReportData> {
     });
   }
 
+  const ownerWithdrawalRows = queryRows<RawOwnerWithdrawalRow>(
+    db,
+    'SELECT * FROM owner_withdrawals WHERE local_date = ? ORDER BY created_at DESC',
+    [date]
+  );
+  const ownerWithdrawals: OwnerWithdrawal[] = ownerWithdrawalRows.map((r) =>
+    hydrateOwnerWithdrawalRow(db, r)
+  );
+  const completedWithdrawals = ownerWithdrawals.filter(
+    (w) => w.status === 'completed'
+  );
+  const ownerWithdrawalCount = completedWithdrawals.length;
+  const ownerWithdrawalItemsCount = completedWithdrawals.reduce(
+    (sum, w) => sum + w.totalItems,
+    0
+  );
+  const ownerWithdrawalTotalCost = completedWithdrawals.reduce(
+    (sum, w) => sum + w.totalCost,
+    0
+  );
+  const ownerWithdrawalTotalRetail = completedWithdrawals.reduce(
+    (sum, w) => sum + w.totalRetail,
+    0
+  );
+
   return {
     date,
     totalRevenue,
     totalProfit,
     transactionCount: completed.length,
     itemsSold,
+    unpaidCount,
+    unpaidTotal,
+    ownerWithdrawalCount,
+    ownerWithdrawalItemsCount,
+    ownerWithdrawalTotalCost,
+    ownerWithdrawalTotalRetail,
     byPaymentMethod,
     topProducts: topRows.map((r) => ({
       productName: r.product_name,
@@ -1310,6 +1717,7 @@ export async function getDailyReport(date: string): Promise<DailyReportData> {
     dailyTrend,
     hourlyTrend,
     transactions,
+    ownerWithdrawals,
   };
 }
 

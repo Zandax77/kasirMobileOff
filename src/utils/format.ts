@@ -1,4 +1,9 @@
-import type { PaymentMethod, StoreSettings, Transaction } from '../types/pos';
+import type {
+  OwnerWithdrawal,
+  PaymentMethod,
+  StoreSettings,
+  Transaction,
+} from '../types/pos';
 import {
   buildCode128SvgMarkup,
   encodeCode128B,
@@ -49,6 +54,32 @@ export function getYesterdayDateString(): string {
   return getLocalDateString(d);
 }
 
+export function addDaysToDateString(baseDateStr: string, days: number): string {
+  const [y, m, d] = baseDateStr.split('-').map(Number);
+  const dateObj = new Date(y, (m || 1) - 1, d || 1);
+  dateObj.setDate(dateObj.getDate() + days);
+  return getLocalDateString(dateObj);
+}
+
+export function getDateDiffDays(fromDateStr: string, toDateStr: string): number {
+  const [y1, m1, d1] = fromDateStr.split('-').map(Number);
+  const [y2, m2, d2] = toDateStr.split('-').map(Number);
+  const t1 = new Date(y1, (m1 || 1) - 1, d1 || 1).getTime();
+  const t2 = new Date(y2, (m2 || 1) - 1, d2 || 1).getTime();
+  return Math.round((t2 - t1) / (1000 * 60 * 60 * 24));
+}
+
+export function formatShortDateID(dateStr: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dateObj = new Date(y, (m || 1) - 1, d || 1);
+  return dateObj.toLocaleDateString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
 export function formatDateTimeID(isoString: string): string {
   const d = new Date(isoString);
   if (Number.isNaN(d.getTime())) return isoString;
@@ -91,6 +122,8 @@ export function getPaymentMethodLabel(method: PaymentMethod): string {
       return 'Transfer Bank';
     case 'ewallet':
       return 'E-Wallet';
+    case 'hutang':
+      return 'Hutang / Tempo';
     default:
       return method;
   }
@@ -271,6 +304,45 @@ export function playTransactionCompleteSound(
   } else {
     trigger();
   }
+}
+
+export function playDeferredSaleSound(
+  enabled = true,
+  options?: { customerName?: string; dueDate?: string }
+): void {
+  if (!enabled) return;
+
+  scheduleToneSequence([
+    { freq: 587.33, startOffset: 0, duration: 0.14, gain: 0.12, type: 'sine' },
+    { freq: 880, startOffset: 0.11, duration: 0.28, gain: 0.14, type: 'sine' },
+  ]);
+
+  const customer = options?.customerName?.trim();
+  const dueText = options?.dueDate ? ` jatuh tempo ${formatShortDateID(options.dueDate)}` : '';
+  const spoken = customer
+    ? `Transaksi terhutang atas nama ${customer}${dueText} berhasil dicatat`
+    : `Transaksi pembayaran ditunda${dueText} berhasil dicatat`;
+  speakIndonesianPosNotice(spoken, false);
+}
+
+export function playOwnerWithdrawalSound(
+  enabled = true,
+  options?: { takenBy?: string; totalItems?: number }
+): void {
+  if (!enabled) return;
+
+  scheduleToneSequence([
+    { freq: 523.25, startOffset: 0, duration: 0.11, gain: 0.11, type: 'sine' },
+    { freq: 659.25, startOffset: 0.09, duration: 0.2, gain: 0.12, type: 'sine' },
+  ]);
+
+  const who = options?.takenBy?.trim() || 'Pemilik toko';
+  const count = options?.totalItems ?? 0;
+  const spoken =
+    count > 0
+      ? `Pengambilan pribadi oleh ${who} sebanyak ${count} barang dicatat`
+      : `Pengambilan pribadi oleh ${who} berhasil dicatat`;
+  speakIndonesianPosNotice(spoken, false);
 }
 
 function formatReceiptForSpeech(receiptNumber: string): string {
@@ -557,12 +629,15 @@ export function exportDailyReportCsv(
     'No Struk',
     'Waktu',
     'Status',
+    'Status Pembayaran',
+    'Jatuh Tempo',
     'Pelanggan',
     'Metode Pembayaran',
     'Subtotal',
     'Diskon',
     'Total',
-    'Bayar',
+    'Sudah Dibayar',
+    'Sisa Tagihan',
     'Kembali',
     'Item',
   ];
@@ -571,16 +646,23 @@ export function exportDailyReportCsv(
     const itemsSummary = tx.items
       .map((item) => `${item.productName} x${item.qty}`)
       .join('; ');
+    const remaining =
+      tx.status === 'completed' && tx.paymentStatus === 'unpaid'
+        ? Math.max(0, tx.total - tx.paidAmount)
+        : 0;
     return [
       tx.receiptNumber,
       formatDateTimeID(tx.createdAt),
       tx.status === 'completed' ? 'Selesai' : 'Dibatalkan',
+      tx.paymentStatus === 'unpaid' ? 'Terhutang' : 'Lunas',
+      tx.dueDate || '-',
       tx.customerName || 'Umum',
       getPaymentMethodLabel(tx.paymentMethod),
       String(tx.subtotal),
       String(tx.discount),
       String(tx.total),
       String(tx.paidAmount),
+      String(remaining),
       String(tx.changeAmount),
       itemsSummary,
     ]
@@ -594,6 +676,55 @@ export function exportDailyReportCsv(
   const a = document.createElement('a');
   a.href = url;
   a.download = `Laporan-Penjualan-${date}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export function exportOwnerWithdrawalsCsv(
+  date: string,
+  withdrawals: OwnerWithdrawal[]
+): void {
+  const headers = [
+    'No Catatan',
+    'Waktu',
+    'Status',
+    'Diambil Oleh',
+    'Dicatat Oleh',
+    'Keperluan / Catatan',
+    'Total Unit',
+    'Nilai Modal (HPP)',
+    'Nilai Harga Jual',
+    'Produk',
+  ];
+
+  const rows = withdrawals.map((w) => {
+    const itemsSummary = w.items
+      .map((item) => `${item.productName} x${item.qty} ${item.unit}`)
+      .join('; ');
+    return [
+      w.withdrawalNumber,
+      formatDateTimeID(w.createdAt),
+      w.status === 'completed' ? 'Tercatat' : 'Dibatalkan',
+      w.takenBy || 'Pemilik Toko',
+      w.recordedBy || '-',
+      w.note || '-',
+      String(w.totalItems),
+      String(w.totalCost),
+      String(w.totalRetail),
+      itemsSummary,
+    ]
+      .map((cell) => `"${cell.replace(/"/g, '""')}"`)
+      .join(',');
+  });
+
+  const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `Pengambilan-Pribadi-Pemilik-${date}.csv`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -622,6 +753,8 @@ export function buildReceiptPlainText(
   tx: Transaction,
   settings: StoreSettings
 ): string {
+  const isUnpaid = tx.paymentStatus === 'unpaid';
+  const remaining = Math.max(0, tx.total - tx.paidAmount);
   const lines: string[] = [];
   lines.push(`*${settings.storeName}*`);
   if (settings.storeAddress) lines.push(settings.storeAddress);
@@ -632,6 +765,14 @@ export function buildReceiptPlainText(
   lines.push(`Kasir     : ${settings.cashierName || 'Kasir'}`);
   if (tx.customerName) lines.push(`Pelanggan : ${tx.customerName}`);
   if (tx.status === 'void') lines.push('Status    : DIBATALKAN');
+  if (isUnpaid) {
+    lines.push('Pembayaran: DITUNDA (TERHUTANG)');
+    if (tx.dueDate) {
+      lines.push(`Jatuh Tempo: ${formatShortDateID(tx.dueDate)}`);
+    }
+  } else if (tx.paymentMethod === 'hutang') {
+    lines.push('Pembayaran: LUNAS (EKS TEMPO)');
+  }
   lines.push('--------------------------------');
   for (const item of tx.items) {
     lines.push(`${item.productName}`);
@@ -645,11 +786,20 @@ export function buildReceiptPlainText(
     lines.push(`Diskon   : -${formatPlainRupiah(tx.discount)}`);
   }
   lines.push(`TOTAL    : ${formatPlainRupiah(tx.total)}`);
-  lines.push(
-    `Bayar (${getPaymentMethodLabel(tx.paymentMethod)}) : ${formatPlainRupiah(tx.paidAmount)}`
-  );
-  if (tx.paymentMethod === 'tunai') {
-    lines.push(`Kembali  : ${formatPlainRupiah(tx.changeAmount)}`);
+  if (tx.paymentMethod === 'hutang' || isUnpaid) {
+    lines.push(`Dibayar  : ${formatPlainRupiah(tx.paidAmount)}`);
+    if (isUnpaid) {
+      lines.push(`Sisa Hutang : ${formatPlainRupiah(remaining)}`);
+    } else if (tx.settledMethod) {
+      lines.push(`Pelunasan   : ${getPaymentMethodLabel(tx.settledMethod as PaymentMethod)}`);
+    }
+  } else {
+    lines.push(
+      `Bayar (${getPaymentMethodLabel(tx.paymentMethod)}) : ${formatPlainRupiah(tx.paidAmount)}`
+    );
+    if (tx.paymentMethod === 'tunai') {
+      lines.push(`Kembali  : ${formatPlainRupiah(tx.changeAmount)}`);
+    }
   }
   if (tx.note) {
     lines.push(`Catatan  : ${tx.note}`);
@@ -672,6 +822,8 @@ export function buildReceiptPrintHtml(
   tx: Transaction,
   settings: StoreSettings
 ): string {
+  const isUnpaid = tx.paymentStatus === 'unpaid';
+  const remaining = Math.max(0, tx.total - tx.paidAmount);
   const itemsHtml = tx.items
     .map(
       (item) => `
@@ -697,6 +849,7 @@ export function buildReceiptPrintHtml(
   .center { text-align: center; }
   .dash { border-top: 1px dashed #94a3b8; margin: 8px 0; }
   .row { display: flex; justify-content: space-between; margin: 2px 0; }
+  .debt-box { border: 1px solid #d97706; background: #fffbeb; padding: 6px 8px; margin: 6px 0; font-family: sans-serif; font-size: 11px; color: #92400e; }
   .barcode-box { margin: 8px auto 4px; text-align: center; background: #fff; padding: 4px 6px; }
   .barcode-code { font-family: monospace; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; margin-top: 3px; }
   .barcode-hint { font-family: sans-serif; font-size: 10px; color: #64748b; margin-top: 2px; }
@@ -713,14 +866,20 @@ export function buildReceiptPrintHtml(
   <div class="row"><span>Waktu</span><span>${escapeHtml(formatDateTimeID(tx.createdAt))}</span></div>
   <div class="row"><span>Kasir</span><span>${escapeHtml(settings.cashierName || 'Kasir')}</span></div>
   ${tx.customerName ? `<div class="row"><span>Pelanggan</span><span>${escapeHtml(tx.customerName)}</span></div>` : ''}
+  ${isUnpaid ? `<div class="debt-box"><div><b>STATUS: TERHUTANG (DITUNDA)</b></div>${tx.dueDate ? `<div>Jatuh Tempo: <b>${escapeHtml(formatShortDateID(tx.dueDate))}</b></div>` : ''}</div>` : tx.paymentMethod === 'hutang' ? `<div class="row"><span>Status Bayar</span><span><b>LUNAS</b></span></div>` : ''}
   <div class="dash"></div>
   ${itemsHtml}
   <div class="dash"></div>
   <div class="row"><span>Subtotal</span><span>${escapeHtml(formatPlainRupiah(tx.subtotal))}</span></div>
   ${tx.discount > 0 ? `<div class="row"><span>Diskon</span><span>-${escapeHtml(formatPlainRupiah(tx.discount))}</span></div>` : ''}
   <div class="row" style="font-size:14px;font-weight:700;margin-top:4px;"><span>TOTAL</span><span>${escapeHtml(formatPlainRupiah(tx.total))}</span></div>
-  <div class="row"><span>Bayar (${escapeHtml(getPaymentMethodLabel(tx.paymentMethod))})</span><span>${escapeHtml(formatPlainRupiah(tx.paidAmount))}</span></div>
-  ${tx.paymentMethod === 'tunai' ? `<div class="row"><span>Kembali</span><span>${escapeHtml(formatPlainRupiah(tx.changeAmount))}</span></div>` : ''}
+  ${
+    tx.paymentMethod === 'hutang' || isUnpaid
+      ? `<div class="row"><span>Sudah Dibayar / DP</span><span>${escapeHtml(formatPlainRupiah(tx.paidAmount))}</span></div>
+         ${isUnpaid ? `<div class="row" style="font-weight:700;color:#b45309;"><span>SISA TERHUTANG</span><span>${escapeHtml(formatPlainRupiah(remaining))}</span></div>` : `<div class="row" style="font-weight:700;color:#0f766e;"><span>STATUS</span><span>LUNAS</span></div>`}`
+      : `<div class="row"><span>Bayar (${escapeHtml(getPaymentMethodLabel(tx.paymentMethod))})</span><span>${escapeHtml(formatPlainRupiah(tx.paidAmount))}</span></div>
+         ${tx.paymentMethod === 'tunai' ? `<div class="row"><span>Kembali</span><span>${escapeHtml(formatPlainRupiah(tx.changeAmount))}</span></div>` : ''}`
+  }
   ${tx.note ? `<div style="margin-top:6px;font-family:sans-serif;font-size:11px;">Catatan: ${escapeHtml(tx.note)}</div>` : ''}
   <div class="dash"></div>
   <div class="barcode-box">
@@ -830,6 +989,14 @@ export async function generateReceiptImageBlob(
   pushLR(`Kasir: ${settings.cashierName || 'Kasir'}`, tx.localDate);
   if (tx.customerName) pushLR('Pelanggan', tx.customerName);
   if (tx.status === 'void') pushLR('Status', 'DIBATALKAN', true, '#B91C1C');
+  if (tx.paymentStatus === 'unpaid') {
+    pushLR('Status Bayar', 'TERHUTANG', true, '#B45309');
+    if (tx.dueDate) {
+      pushLR('Jatuh Tempo', formatShortDateID(tx.dueDate), true, '#B45309');
+    }
+  } else if (tx.paymentMethod === 'hutang') {
+    pushLR('Status Bayar', 'LUNAS (TEMPO)', true, '#0F766E');
+  }
   pushDivider();
 
   for (const item of tx.items) {
@@ -849,14 +1016,24 @@ export async function generateReceiptImageBlob(
     pushLR('Diskon', `-${formatPlainRupiah(tx.discount)}`, false, '#BE123C');
   }
   pushLR('TOTAL', formatPlainRupiah(tx.total), true, '#0F172A', 26);
-  pushLR(
-    `Bayar (${getPaymentMethodLabel(tx.paymentMethod)})`,
-    formatPlainRupiah(tx.paidAmount),
-    false,
-    '#334155'
-  );
-  if (tx.paymentMethod === 'tunai') {
-    pushLR('Kembali', formatPlainRupiah(tx.changeAmount), true, '#0F766E');
+  if (tx.paymentMethod === 'hutang' || tx.paymentStatus === 'unpaid') {
+    const remaining = Math.max(0, tx.total - tx.paidAmount);
+    pushLR('Sudah Dibayar / DP', formatPlainRupiah(tx.paidAmount), false, '#334155');
+    if (tx.paymentStatus === 'unpaid') {
+      pushLR('Sisa Hutang', formatPlainRupiah(remaining), true, '#B45309');
+    } else {
+      pushLR('Status', 'LUNAS', true, '#0F766E');
+    }
+  } else {
+    pushLR(
+      `Bayar (${getPaymentMethodLabel(tx.paymentMethod)})`,
+      formatPlainRupiah(tx.paidAmount),
+      false,
+      '#334155'
+    );
+    if (tx.paymentMethod === 'tunai') {
+      pushLR('Kembali', formatPlainRupiah(tx.changeAmount), true, '#0F766E');
+    }
   }
 
   if (tx.note) {
@@ -971,6 +1148,13 @@ export function buildEscPosReceiptBytes(
     padEscPosLine(`Tgl: ${tx.localDate}`, settings.cashierName || 'Kasir'),
     tx.customerName ? `Pelanggan: ${sanitizeEscPosText(tx.customerName)}\n` : '',
     tx.status === 'void' ? '*** TRANSAKSI DIBATALKAN ***\n' : '',
+    tx.paymentStatus === 'unpaid'
+      ? `STATUS: TERHUTANG / TEMPO\n${
+          tx.dueDate ? `Jatuh Tempo: ${formatShortDateID(tx.dueDate)}\n` : ''
+        }`
+      : tx.paymentMethod === 'hutang'
+      ? 'STATUS: LUNAS (EKS TEMPO)\n'
+      : '',
     '--------------------------------\n',
     ...tx.items.map(
       (it) =>
@@ -986,13 +1170,21 @@ export function buildEscPosReceiptBytes(
     '\x1B\x45\x01',
     padEscPosLine('TOTAL', formatPlainRupiah(tx.total)),
     '\x1B\x45\x00',
-    padEscPosLine(
-      `Bayar (${getPaymentMethodLabel(tx.paymentMethod)})`,
-      formatPlainRupiah(tx.paidAmount)
-    ),
-    tx.paymentMethod === 'tunai'
-      ? padEscPosLine('Kembali', formatPlainRupiah(tx.changeAmount))
-      : '',
+    tx.paymentMethod === 'hutang' || tx.paymentStatus === 'unpaid'
+      ? padEscPosLine('Dibayar / DP', formatPlainRupiah(tx.paidAmount)) +
+        (tx.paymentStatus === 'unpaid'
+          ? padEscPosLine(
+              'SISA HUTANG',
+              formatPlainRupiah(Math.max(0, tx.total - tx.paidAmount))
+            )
+          : padEscPosLine('Status Bayar', 'LUNAS'))
+      : padEscPosLine(
+          `Bayar (${getPaymentMethodLabel(tx.paymentMethod)})`,
+          formatPlainRupiah(tx.paidAmount)
+        ) +
+        (tx.paymentMethod === 'tunai'
+          ? padEscPosLine('Kembali', formatPlainRupiah(tx.changeAmount))
+          : ''),
     tx.note ? `Catatan: ${sanitizeEscPosText(tx.note)}\n` : '',
     '--------------------------------\n',
     '\x1B\x61\x01', // center

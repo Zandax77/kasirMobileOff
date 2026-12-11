@@ -23,6 +23,7 @@ import type {
 import {
   adjustProductStock,
   createCategory,
+  createOwnerWithdrawal,
   createTransaction,
   deleteCategory,
   deleteProduct,
@@ -32,20 +33,26 @@ import {
   getDailyReport,
   getProducts,
   getStoreSettings,
+  getUnpaidTransactions,
   hasAdminAccount,
   hasCashierAccount,
   markTransactionOrderReady,
   saveProduct,
   saveStoreSettings,
+  settleDeferredTransaction,
   updateCategory,
   updateProductRequiresPreparation,
+  voidOwnerWithdrawal,
   voidTransaction,
 } from './db/sqlite';
 import {
+  formatRupiah,
   getLocalDateString,
   playCustomOrderCall,
+  playDeferredSaleSound,
   playNonCashReceivedSound,
   playOrderReadyCall,
+  playOwnerWithdrawalSound,
   playScanBeep,
   playTransactionCompleteSound,
 } from './utils/format';
@@ -58,6 +65,8 @@ import { SettingsView } from './components/SettingsView';
 import { BarcodeScannerModal } from './components/BarcodeScannerModal';
 import { CheckoutModal } from './components/CheckoutModal';
 import { ReceiptModal } from './components/ReceiptModal';
+import { SettleDebtModal } from './components/SettleDebtModal';
+import { OwnerWithdrawalModal } from './components/OwnerWithdrawalModal';
 import { ProductFormModal } from './components/ProductFormModal';
 import { LandingPage } from './components/LandingPage';
 import { AuthGateModal } from './components/AuthGateModal';
@@ -103,6 +112,7 @@ export default function App() {
   }, [settings.appLogoData]);
   const [dailyReport, setDailyReport] = useState<DailyReportData | null>(null);
   const [todayTransactions, setTodayTransactions] = useState<Transaction[]>([]);
+  const [unpaidTransactions, setUnpaidTransactions] = useState<Transaction[]>([]);
 
   const [cart, setCart] = useState<CartItem[]>([]);
   const [toast, setToast] = useState<{
@@ -118,6 +128,12 @@ export default function App() {
   }>({ open: false, mode: 'cashier' });
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [receiptTx, setReceiptTx] = useState<Transaction | null>(null);
+  const [settleDebtTx, setSettleDebtTx] = useState<Transaction | null>(null);
+  const [ownerWithdrawalModal, setOwnerWithdrawalModal] = useState<{
+    open: boolean;
+    initialItems: CartItem[];
+    clearCartOnConfirm: boolean;
+  }>({ open: false, initialItems: [], clearCartOnConfirm: false });
   const [productModal, setProductModal] = useState<{
     open: boolean;
     editing: Product | null;
@@ -141,13 +157,14 @@ export default function App() {
     async (dateOverride?: string) => {
       const todayStr = getLocalDateString();
       const targetDate = dateOverride || reportDate;
-      const [cats, prods, storeCfg, rep, todayRep, adminExists, cashierExists] =
+      const [cats, prods, storeCfg, rep, todayRep, unpaidList, adminExists, cashierExists] =
         await Promise.all([
           getCategories(),
           getProducts(),
           getStoreSettings(),
           getDailyReport(targetDate),
           targetDate === todayStr ? Promise.resolve(null) : getDailyReport(todayStr),
+          getUnpaidTransactions(),
           hasAdminAccount(),
           hasCashierAccount(),
         ]);
@@ -156,6 +173,7 @@ export default function App() {
       setSettings(storeCfg);
       setDailyReport(rep);
       setTodayTransactions(todayRep ? todayRep.transactions : rep.transactions);
+      setUnpaidTransactions(unpaidList);
       setHasAdmin(adminExists);
       setHasCashier(cashierExists);
       return { adminExists, cashierExists };
@@ -260,6 +278,7 @@ export default function App() {
     discount: number;
     customerName: string;
     note: string;
+    dueDate: string;
     requiresCall: boolean;
     nonCashPreConfirmed?: boolean;
   }) => {
@@ -270,13 +289,19 @@ export default function App() {
       paidAmount: params.paidAmount,
       customerName: params.customerName,
       note: params.note,
+      dueDate: params.dueDate,
       requiresCall: params.requiresCall,
     });
     setCart([]);
     setCheckoutOpen(false);
     setReceiptTx(tx);
 
-    if (params.paymentMethod !== 'tunai' && !params.nonCashPreConfirmed) {
+    if (params.paymentMethod === 'hutang' && tx.paymentStatus === 'unpaid') {
+      playDeferredSaleSound(settings.soundEnabled, {
+        customerName: params.customerName,
+        dueDate: params.dueDate,
+      });
+    } else if (params.paymentMethod !== 'tunai' && !params.nonCashPreConfirmed) {
       playNonCashReceivedSound(settings.soundEnabled, {
         method: params.paymentMethod,
         amount: tx.total,
@@ -295,6 +320,44 @@ export default function App() {
     await loadAllData();
   };
 
+  const handleConfirmSettleDebt = async (params: {
+    txId: string;
+    payAmount: number;
+    method: Exclude<PaymentMethod, 'hutang'>;
+  }) => {
+    const updated = await settleDeferredTransaction(params);
+    if (!updated) {
+      showToast('Transaksi piutang tidak ditemukan atau sudah dibatalkan.');
+      return;
+    }
+
+    if (params.method !== 'tunai') {
+      playNonCashReceivedSound(settings.soundEnabled, {
+        method: params.method,
+        amount: params.payAmount,
+      });
+    } else {
+      playTransactionCompleteSound(settings.soundEnabled, {
+        delayMs: 0,
+        queueSpeech: false,
+      });
+    }
+
+    setReceiptTx((prev) => (prev && prev.id === updated.id ? updated : prev));
+    await loadAllData();
+
+    const remainingAfter = Math.max(0, updated.total - updated.paidAmount);
+    if (updated.paymentStatus === 'paid') {
+      showToast(
+        `Pelunasan ${updated.receiptNumber} (${updated.customerName || 'Pelanggan'}) sebesar ${formatRupiah(params.payAmount)} dicatat — LUNAS.`
+      );
+    } else {
+      showToast(
+        `Cicilan ${updated.receiptNumber} sebesar ${formatRupiah(params.payAmount)} dicatat, sisa ${formatRupiah(remainingAfter)}.`
+      );
+    }
+  };
+
   const isAdmin = currentUser?.role === 'admin';
 
   const handleVoidTransaction = async (txId: string) => {
@@ -303,8 +366,43 @@ export default function App() {
       return;
     }
     await voidTransaction(txId);
+    setReceiptTx((prev) => (prev && prev.id === txId ? { ...prev, status: 'void' } : prev));
     await loadAllData();
     showToast('Transaksi dibatalkan dan stok produk telah dikembalikan.');
+  };
+
+  const handleConfirmOwnerWithdrawal = async (params: {
+    items: CartItem[];
+    takenBy: string;
+    note: string;
+  }) => {
+    const record = await createOwnerWithdrawal({
+      items: params.items,
+      takenBy: params.takenBy,
+      recordedBy: currentUser?.displayName || settings.cashierName,
+      note: params.note,
+    });
+    if (ownerWithdrawalModal.clearCartOnConfirm) {
+      setCart([]);
+    }
+    playOwnerWithdrawalSound(settings.soundEnabled, {
+      takenBy: record.takenBy,
+      totalItems: record.totalItems,
+    });
+    await loadAllData();
+    showToast(
+      `Pengambilan pribadi ${record.withdrawalNumber} (${record.totalItems} item) dicatat tanpa masuk omzet.`
+    );
+  };
+
+  const handleVoidOwnerWithdrawal = async (withdrawalId: string) => {
+    if (!isAdmin) {
+      showToast('Hanya akun Admin yang dapat membatalkan catatan pengambilan pribadi.');
+      return;
+    }
+    await voidOwnerWithdrawal(withdrawalId);
+    await loadAllData();
+    showToast('Catatan pengambilan pribadi dibatalkan dan stok dikembalikan.');
   };
 
   const handleCallOrderReady = useCallback(
@@ -576,6 +674,7 @@ export default function App() {
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = safeActiveTab === item.id;
+              const showDebtCount = item.id === 'laporan' && unpaidTransactions.length > 0;
               return (
                 <button
                   key={item.id}
@@ -589,6 +688,11 @@ export default function App() {
                 >
                   <Icon className="h-4 w-4" />
                   <span>{item.desktopLabel}</span>
+                  {showDebtCount && (
+                    <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-md bg-amber-500 px-1 font-mono text-[10px] font-bold text-white tabular-nums">
+                      {unpaidTransactions.length}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -647,6 +751,13 @@ export default function App() {
             onOpenCheckout={() => setCheckoutOpen(true)}
             onCallOrderReady={handleCallOrderReady}
             onCallCustomName={handleCallCustomName}
+            onOpenOwnerWithdrawal={(fromCart) =>
+              setOwnerWithdrawalModal({
+                open: true,
+                initialItems: fromCart ? cart : [],
+                clearCartOnConfirm: fromCart && cart.length > 0,
+              })
+            }
           />
         )}
 
@@ -666,6 +777,16 @@ export default function App() {
             onCreateCategory={handleCreateCategory}
             onUpdateCategory={handleUpdateCategory}
             onDeleteCategory={handleDeleteCategory}
+            onOpenOwnerWithdrawal={(initialProduct) =>
+              setOwnerWithdrawalModal({
+                open: true,
+                initialItems:
+                  initialProduct && initialProduct.stock > 0
+                    ? [{ product: initialProduct, qty: 1 }]
+                    : [],
+                clearCartOnConfirm: false,
+              })
+            }
             onOpenScannerLookup={() =>
               setScannerState({
                 open: true,
@@ -693,6 +814,7 @@ export default function App() {
         {safeActiveTab === 'laporan' && (
           <DailyReportView
             report={dailyReport}
+            unpaidTransactions={unpaidTransactions}
             selectedDate={reportDate}
             isAdmin={isAdmin}
             onChangeDate={handleChangeReportDate}
@@ -706,7 +828,16 @@ export default function App() {
               })
             }
             onCallOrderReady={handleCallOrderReady}
+            onRequestSettleDebt={(tx) => setSettleDebtTx(tx)}
             onVoidTransaction={handleVoidTransaction}
+            onOpenOwnerWithdrawal={() =>
+              setOwnerWithdrawalModal({
+                open: true,
+                initialItems: [],
+                clearCartOnConfirm: false,
+              })
+            }
+            onVoidOwnerWithdrawal={handleVoidOwnerWithdrawal}
           />
         )}
 
@@ -745,6 +876,7 @@ export default function App() {
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = safeActiveTab === item.id;
+            const showDebtDot = item.id === 'laporan' && unpaidTransactions.length > 0;
             return (
               <button
                 key={item.id}
@@ -757,11 +889,16 @@ export default function App() {
                 }`}
               >
                 <span
-                  className={`flex h-7 w-11 items-center justify-center rounded-xl transition ${
+                  className={`relative flex h-7 w-11 items-center justify-center rounded-xl transition ${
                     active ? 'bg-teal-700/12' : ''
                   }`}
                 >
                   <Icon className="h-5 w-5" />
+                  {showDebtDot && (
+                    <span className="absolute top-0.5 right-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-md bg-amber-500 px-1 font-mono text-[9px] font-bold text-white tabular-nums">
+                      {unpaidTransactions.length}
+                    </span>
+                  )}
                 </span>
                 <span className="text-[10px] font-bold tracking-tight whitespace-nowrap">
                   {item.label}
@@ -833,7 +970,37 @@ export default function App() {
         settings={effectiveSettings}
         onSaveSettings={handleSaveSettings}
         onCallOrderReady={handleCallOrderReady}
+        onRequestSettleDebt={(tx) => setSettleDebtTx(tx)}
         onClose={() => setReceiptTx(null)}
+      />
+
+      <SettleDebtModal
+        transaction={settleDebtTx}
+        onClose={() => setSettleDebtTx(null)}
+        onConfirmSettle={handleConfirmSettleDebt}
+      />
+
+      <OwnerWithdrawalModal
+        isOpen={ownerWithdrawalModal.open}
+        products={products}
+        categories={categories}
+        defaultTakenBy={isAdmin ? currentUser?.displayName || 'Pemilik Toko' : 'Pemilik Toko'}
+        initialItems={ownerWithdrawalModal.initialItems}
+        onClose={() =>
+          setOwnerWithdrawalModal({
+            open: false,
+            initialItems: [],
+            clearCartOnConfirm: false,
+          })
+        }
+        onOpenBarcodeScanner={(cb) =>
+          setScannerState({
+            open: true,
+            mode: 'input',
+            onInputDetected: cb,
+          })
+        }
+        onConfirmWithdrawal={handleConfirmOwnerWithdrawal}
       />
 
       {isAdmin && (

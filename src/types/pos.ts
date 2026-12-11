@@ -1,4 +1,6 @@
-export type PaymentMethod = 'tunai' | 'qris' | 'transfer' | 'ewallet';
+export type PaymentMethod = 'tunai' | 'qris' | 'transfer' | 'ewallet' | 'hutang';
+
+export type PaymentStatus = 'paid' | 'unpaid';
 
 export interface Category {
   id: string;
@@ -52,12 +54,44 @@ export interface Transaction {
   paymentMethod: PaymentMethod;
   paidAmount: number;
   changeAmount: number;
+  paymentStatus: PaymentStatus;
+  dueDate: string;
+  paidAt: string;
+  settledMethod: string;
   customerName: string;
   note: string;
   status: 'completed' | 'void';
   requiresCall: boolean;
   orderReadyAt?: string;
   items: TransactionItem[];
+}
+
+export interface OwnerWithdrawalItem {
+  id: string;
+  withdrawalId: string;
+  productId: string | null;
+  productName: string;
+  unit: string;
+  qty: number;
+  costPrice: number;
+  retailPrice: number;
+  costSubtotal: number;
+  retailSubtotal: number;
+}
+
+export interface OwnerWithdrawal {
+  id: string;
+  withdrawalNumber: string;
+  createdAt: string;
+  localDate: string;
+  totalItems: number;
+  totalCost: number;
+  totalRetail: number;
+  takenBy: string;
+  recordedBy: string;
+  note: string;
+  status: 'completed' | 'void';
+  items: OwnerWithdrawalItem[];
 }
 
 export type UserRole = 'admin' | 'kasir';
@@ -176,6 +210,12 @@ export interface DailyReportData {
   totalProfit: number;
   transactionCount: number;
   itemsSold: number;
+  unpaidCount: number;
+  unpaidTotal: number;
+  ownerWithdrawalCount: number;
+  ownerWithdrawalItemsCount: number;
+  ownerWithdrawalTotalCost: number;
+  ownerWithdrawalTotalRetail: number;
   byPaymentMethod: Record<PaymentMethod, { count: number; total: number }>;
   topProducts: Array<{
     productName: string;
@@ -190,6 +230,7 @@ export interface DailyReportData {
   dailyTrend: DailyRevenuePoint[];
   hourlyTrend: HourlyRevenuePoint[];
   transactions: Transaction[];
+  ownerWithdrawals: OwnerWithdrawal[];
 }
 
 export type AppTab = 'kasir' | 'produk' | 'laporan' | 'pengaturan';

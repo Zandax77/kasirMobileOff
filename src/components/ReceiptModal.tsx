@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   BellRing,
   Bluetooth,
+  CalendarClock,
   Check,
   Copy,
   Download,
@@ -16,6 +17,7 @@ import {
   buildReceiptPrintHtml,
   formatDateTimeID,
   formatRupiah,
+  formatShortDateID,
   generateReceiptImageBlob,
   getPaymentMethodLabel,
   isAndroidBluetoothBridgeAvailable,
@@ -29,6 +31,7 @@ interface ReceiptModalProps {
   settings: StoreSettings;
   onSaveSettings: (next: StoreSettings) => Promise<void>;
   onCallOrderReady?: (tx: Transaction) => void;
+  onRequestSettleDebt?: (tx: Transaction) => void;
   onClose: () => void;
 }
 
@@ -49,6 +52,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   settings,
   onSaveSettings,
   onCallOrderReady,
+  onRequestSettleDebt,
   onClose,
 }) => {
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -59,6 +63,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
   const isNativeAndroidBt = isAndroidBluetoothBridgeAvailable();
   const receiptBarcode = encodeCode128B(transaction.receiptNumber);
+  const isUnpaid = transaction.paymentStatus === 'unpaid';
+  const remainingDebt = Math.max(0, transaction.total - transaction.paidAmount);
 
   const handlePrint = () => {
     setFeedback(null);
@@ -236,6 +242,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               <p className="text-xs text-slate-500">
                 {transaction.status === 'void'
                   ? 'Transaksi Dibatalkan'
+                  : isUnpaid
+                  ? `Terhutang · Tempo ${
+                      transaction.dueDate
+                        ? formatShortDateID(transaction.dueDate)
+                        : '-'
+                    }`
                   : transaction.requiresCall
                   ? 'Perlu diproses · Tersimpan di SQLite'
                   : 'Langsung dibawa · Tersimpan di SQLite'}
@@ -292,6 +304,25 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   <span>{transaction.customerName}</span>
                 </div>
               )}
+              {isUnpaid && (
+                <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 font-sans text-[11px] text-amber-900">
+                  <p className="font-bold">STATUS: TERHUTANG (DITUNDA)</p>
+                  {transaction.dueDate && (
+                    <p className="mt-0.5">
+                      Jatuh Tempo:{' '}
+                      <span className="font-bold">
+                        {formatShortDateID(transaction.dueDate)}
+                      </span>
+                    </p>
+                  )}
+                </div>
+              )}
+              {!isUnpaid && transaction.paymentMethod === 'hutang' && (
+                <div className="flex justify-between font-semibold text-teal-800">
+                  <span>Status Bayar</span>
+                  <span>LUNAS (Eks Tempo)</span>
+                </div>
+              )}
             </div>
 
             <div className="my-3 border-t border-dashed border-slate-300" />
@@ -331,17 +362,39 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 <span>TOTAL</span>
                 <span>{formatRupiah(transaction.total)}</span>
               </div>
-              <div className="flex justify-between pt-1 text-[11px] text-slate-600">
-                <span>
-                  Bayar ({getPaymentMethodLabel(transaction.paymentMethod)})
-                </span>
-                <span>{formatRupiah(transaction.paidAmount)}</span>
-              </div>
-              {transaction.paymentMethod === 'tunai' && (
-                <div className="flex justify-between text-[11px] font-semibold text-teal-800">
-                  <span>Kembali</span>
-                  <span>{formatRupiah(transaction.changeAmount)}</span>
-                </div>
+              {transaction.paymentMethod === 'hutang' || isUnpaid ? (
+                <>
+                  <div className="flex justify-between pt-1 text-[11px] text-slate-600">
+                    <span>Sudah Dibayar / DP</span>
+                    <span>{formatRupiah(transaction.paidAmount)}</span>
+                  </div>
+                  {isUnpaid ? (
+                    <div className="flex justify-between text-[11px] font-bold text-amber-800">
+                      <span>Sisa Terhutang</span>
+                      <span>{formatRupiah(remainingDebt)}</span>
+                    </div>
+                  ) : (
+                    <div className="flex justify-between text-[11px] font-semibold text-teal-800">
+                      <span>Status Pembayaran</span>
+                      <span>LUNAS</span>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="flex justify-between pt-1 text-[11px] text-slate-600">
+                    <span>
+                      Bayar ({getPaymentMethodLabel(transaction.paymentMethod)})
+                    </span>
+                    <span>{formatRupiah(transaction.paidAmount)}</span>
+                  </div>
+                  {transaction.paymentMethod === 'tunai' && (
+                    <div className="flex justify-between text-[11px] font-semibold text-teal-800">
+                      <span>Kembali</span>
+                      <span>{formatRupiah(transaction.changeAmount)}</span>
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
@@ -464,6 +517,20 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               <span>Salin Teks</span>
             </button>
           </div>
+          {transaction.status !== 'void' &&
+            isUnpaid &&
+            onRequestSettleDebt && (
+              <button
+                type="button"
+                onClick={() => onRequestSettleDebt(transaction)}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 text-xs font-bold text-white hover:bg-amber-700"
+              >
+                <CalendarClock className="h-4 w-4" />
+                <span>
+                  Lunasi / Bayar Hutang ({formatRupiah(remainingDebt)})
+                </span>
+              </button>
+            )}
           {transaction.status !== 'void' &&
             transaction.requiresCall &&
             onCallOrderReady && (

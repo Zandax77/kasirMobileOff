@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lokakasir-offline-v1';
+const CACHE_NAME = 'lokakasir-offline-v2';
 
 const PRECACHE_ASSETS = [
   '/',
@@ -40,6 +40,15 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+
+  // Never intercept Vite dev server modules or HMR endpoints
+  if (
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/node_modules/')
+  ) {
+    return;
+  }
 
   // Navigation requests: Network first, fallback to cached index.html for offline SPA support
   if (request.mode === 'navigate') {

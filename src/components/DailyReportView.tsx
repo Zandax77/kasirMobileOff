@@ -4,6 +4,8 @@ import {
   BarChart3,
   BellRing,
   Calendar,
+  CalendarClock,
+  CheckCircle2,
   Download,
   Printer,
   QrCode,
@@ -11,15 +13,19 @@ import {
   Search,
   ShoppingBag,
   TrendingUp,
+  UserCheck,
   Wallet,
 } from 'lucide-react';
 import type { DailyReportData, PaymentMethod, Transaction } from '../types/pos';
 import {
   exportDailyReportCsv,
+  exportOwnerWithdrawalsCsv,
   formatCompactRupiah,
   formatDateHeadingID,
   formatRupiah,
+  formatShortDateID,
   formatTimeOnlyID,
+  getDateDiffDays,
   getLocalDateString,
   getPaymentMethodLabel,
   getYesterdayDateString,
@@ -27,6 +33,7 @@ import {
 
 interface DailyReportViewProps {
   report: DailyReportData | null;
+  unpaidTransactions?: Transaction[];
   selectedDate: string;
   isAdmin?: boolean;
   onChangeDate: (date: string) => void;
@@ -34,13 +41,23 @@ interface DailyReportViewProps {
   onLookupReceipt?: (query: string) => Promise<void>;
   onOpenReceiptScanner?: () => void;
   onCallOrderReady?: (tx: Transaction) => void;
+  onRequestSettleDebt?: (tx: Transaction) => void;
   onVoidTransaction: (txId: string) => Promise<void>;
+  onOpenOwnerWithdrawal?: () => void;
+  onVoidOwnerWithdrawal?: (withdrawalId: string) => Promise<void>;
 }
 
-const PAYMENT_LIST: PaymentMethod[] = ['tunai', 'qris', 'ewallet', 'transfer'];
+const PAYMENT_LIST: PaymentMethod[] = [
+  'tunai',
+  'qris',
+  'ewallet',
+  'transfer',
+  'hutang',
+];
 
 export const DailyReportView: React.FC<DailyReportViewProps> = ({
   report,
+  unpaidTransactions = [],
   selectedDate,
   isAdmin = true,
   onChangeDate,
@@ -48,11 +65,16 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({
   onLookupReceipt,
   onOpenReceiptScanner,
   onCallOrderReady,
+  onRequestSettleDebt,
   onVoidTransaction,
+  onOpenOwnerWithdrawal,
+  onVoidOwnerWithdrawal,
 }) => {
   const [confirmVoidId, setConfirmVoidId] = useState<string | null>(null);
+  const [confirmVoidWithdrawalId, setConfirmVoidWithdrawalId] = useState<string | null>(null);
   const [callingTxId, setCallingTxId] = useState<string | null>(null);
   const [receiptSearch, setReceiptSearch] = useState('');
+  const [debtFilter, setDebtFilter] = useState<'all' | 'due'>('all');
   const [chartMode, setChartMode] = useState<'daily' | 'hourly'>('daily');
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
 
@@ -254,6 +276,11 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({
           <p className="mt-2 font-mono text-xl font-bold tabular-nums text-slate-900 sm:text-2xl">
             {formatRupiah(report?.totalRevenue || 0)}
           </p>
+          {(report?.unpaidCount || 0) > 0 && (
+            <p className="mt-1 text-[11px] font-medium text-amber-800">
+              Termasuk {report?.unpaidCount} hutang ({formatRupiah(report?.unpaidTotal || 0)})
+            </p>
+          )}
         </div>
 
         {isAdmin && (
@@ -294,6 +321,154 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({
           </p>
         </div>
       </div>
+
+      {/* Piutang / Penjualan Ditunda (Lintas Tanggal) */}
+      {unpaidTransactions.length > 0 && (() => {
+        const totalOutstanding = unpaidTransactions.reduce(
+          (sum, t) => sum + Math.max(0, t.total - t.paidAmount),
+          0
+        );
+        const dueOrOverdueCount = unpaidTransactions.filter(
+          (t) => t.dueDate && t.dueDate <= today
+        ).length;
+        const visibleDebts =
+          debtFilter === 'due'
+            ? unpaidTransactions.filter((t) => t.dueDate && t.dueDate <= today)
+            : unpaidTransactions;
+
+        return (
+          <section className="ios-glass overflow-hidden rounded-3xl border border-amber-200/80">
+            <div className="flex flex-col gap-3 border-b border-amber-200/60 bg-amber-50/70 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-3">
+                <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-amber-600 text-white shrink-0">
+                  <CalendarClock className="h-5 w-5" />
+                </span>
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    Piutang / Pembayaran Ditunda ({unpaidTransactions.length})
+                  </h2>
+                  <p className="text-xs text-amber-900">
+                    Total sisa tagihan{' '}
+                    <span className="font-mono font-bold">
+                      {formatRupiah(totalOutstanding)}
+                    </span>
+                    {dueOrOverdueCount > 0
+                      ? ` · ${dueOrOverdueCount} sudah jatuh tempo`
+                      : ''}
+                  </p>
+                </div>
+              </div>
+
+              <div className="inline-flex items-center self-start rounded-xl border border-amber-200 bg-white/80 p-1 sm:self-auto">
+                <button
+                  type="button"
+                  onClick={() => setDebtFilter('all')}
+                  className={`min-h-[36px] rounded-lg px-3 text-xs font-bold transition whitespace-nowrap ${
+                    debtFilter === 'all'
+                      ? 'bg-amber-600 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Semua ({unpaidTransactions.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDebtFilter('due')}
+                  className={`min-h-[36px] rounded-lg px-3 text-xs font-bold transition whitespace-nowrap ${
+                    debtFilter === 'due'
+                      ? 'bg-amber-600 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Jatuh Tempo ({dueOrOverdueCount})
+                </button>
+              </div>
+            </div>
+
+            {visibleDebts.length === 0 ? (
+              <p className="px-5 py-6 text-center text-xs text-slate-500">
+                Belum ada transaksi terhutang yang jatuh tempo hari ini.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {visibleDebts.map((tx) => {
+                  const remaining = Math.max(0, tx.total - tx.paidAmount);
+                  const diffDays = tx.dueDate
+                    ? getDateDiffDays(today, tx.dueDate)
+                    : null;
+                  const isOverdue = diffDays !== null && diffDays < 0;
+                  const isDueToday = diffDays === 0;
+
+                  return (
+                    <div
+                      key={tx.id}
+                      className="flex flex-col gap-3 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold text-slate-900">
+                            {tx.customerName || 'Pelanggan'}
+                          </span>
+                          <span className="font-mono text-xs font-semibold text-slate-500">
+                            {tx.receiptNumber} · {formatShortDateID(tx.localDate)}
+                          </span>
+                        </div>
+                        <p className="text-xs font-semibold">
+                          {isOverdue ? (
+                            <span className="text-rose-700">
+                              Lewat {Math.abs(diffDays!)} hari · Tempo{' '}
+                              {formatShortDateID(tx.dueDate)}
+                            </span>
+                          ) : isDueToday ? (
+                            <span className="text-amber-700">
+                              Jatuh tempo hari ini ({formatShortDateID(tx.dueDate)})
+                            </span>
+                          ) : tx.dueDate ? (
+                            <span className="text-slate-600">
+                              Tempo {formatShortDateID(tx.dueDate)} ({diffDays} hari lagi)
+                            </span>
+                          ) : (
+                            <span className="text-slate-500">Belum ada tanggal tempo</span>
+                          )}
+                          {tx.paidAmount > 0 && (
+                            <span className="ml-2 font-normal text-slate-500">
+                              · DP {formatRupiah(tx.paidAmount)}
+                            </span>
+                          )}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2.5 sm:justify-end shrink-0">
+                        <span className="font-mono text-sm font-bold tabular-nums text-amber-800">
+                          Sisa {formatRupiah(remaining)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onOpenReceipt(tx)}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <Printer className="h-3.5 w-3.5 text-teal-700" />
+                          <span>Struk</span>
+                        </button>
+                        {onRequestSettleDebt && (
+                          <button
+                            type="button"
+                            onClick={() => onRequestSettleDebt(tx)}
+                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 text-xs font-bold text-white hover:bg-amber-700 whitespace-nowrap"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>Lunasi</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* Interactive Bar Chart Visualization */}
       <section className="ios-glass rounded-3xl p-5">
@@ -625,6 +800,166 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({
         </div>
       </div>
 
+      {/* Pengambilan Pribadi Pemilik Toko (Prive Barang) */}
+      <section className="ios-glass overflow-hidden rounded-3xl">
+        <div className="flex flex-col gap-3 border-b border-slate-200/60 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-3">
+            <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-slate-900 text-white shrink-0">
+              <UserCheck className="h-5 w-5" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Pengambilan Pribadi Pemilik ({report?.ownerWithdrawalCount || 0})
+              </h2>
+              <p className="text-xs text-slate-500">
+                Mengurangi stok barang tanpa masuk ke omzet penjualan
+                {(report?.ownerWithdrawalItemsCount || 0) > 0 && (
+                  <>
+                    {' · '}
+                    <span className="font-mono font-semibold text-slate-700 tabular-nums">
+                      {report?.ownerWithdrawalItemsCount} unit · Modal{' '}
+                      {formatRupiah(report?.ownerWithdrawalTotalCost || 0)}
+                    </span>
+                  </>
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isAdmin &&
+              report &&
+              report.ownerWithdrawals &&
+              report.ownerWithdrawals.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportOwnerWithdrawalsCsv(
+                      selectedDate,
+                      report.ownerWithdrawals
+                    )
+                  }
+                  className="ios-glass-subtle inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 text-xs font-bold text-slate-700 hover:bg-white whitespace-nowrap shrink-0"
+                >
+                  <Download className="h-3.5 w-3.5 text-teal-700" />
+                  <span>CSV Prive</span>
+                </button>
+              )}
+            {onOpenOwnerWithdrawal && (
+              <button
+                type="button"
+                onClick={onOpenOwnerWithdrawal}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-bold text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
+              >
+                <UserCheck className="h-3.5 w-3.5 text-teal-400" />
+                <span>Catat Pengambilan</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {!report || !report.ownerWithdrawals || report.ownerWithdrawals.length === 0 ? (
+          <div className="px-5 py-7 text-center">
+            <p className="text-xs font-medium text-slate-500">
+              Belum ada catatan pengambilan produk untuk keperluan pribadi pada tanggal ini.
+            </p>
+            {onOpenOwnerWithdrawal && (
+              <button
+                type="button"
+                onClick={onOpenOwnerWithdrawal}
+                className="mt-3 inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <UserCheck className="h-3.5 w-3.5 text-teal-700" />
+                <span>Catat Pengambilan Pertama</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {report.ownerWithdrawals.map((w) => {
+              const isVoid = w.status === 'void';
+              return (
+                <div
+                  key={w.id}
+                  className={`flex flex-col gap-3 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between ${
+                    isVoid ? 'bg-slate-50/70 opacity-65' : ''
+                  }`}
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-sm font-bold text-slate-900">
+                        {w.withdrawalNumber}
+                      </span>
+                      <span className="text-xs text-slate-500">
+                        · {formatTimeOnlyID(w.createdAt)} · {w.takenBy}
+                        {w.recordedBy ? ` · Dicatat ${w.recordedBy}` : ''}
+                        {w.note ? ` · ${w.note}` : ''}
+                        {isVoid ? ' · Dibatalkan' : ''}
+                      </span>
+                    </div>
+                    <p className="truncate text-xs text-slate-600">
+                      {w.items
+                        .map((i) => `${i.productName} (${i.qty} ${i.unit})`)
+                        .join(', ')}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 sm:justify-end shrink-0">
+                    <div className="text-right">
+                      <p
+                        className={`font-mono text-sm font-bold tabular-nums ${
+                          isVoid ? 'text-slate-400 line-through' : 'text-slate-900'
+                        }`}
+                      >
+                        Modal {formatRupiah(w.totalCost)}
+                      </p>
+                      <p className="font-mono text-[11px] tabular-nums text-slate-500">
+                        Nilai jual {formatRupiah(w.totalRetail)} · {w.totalItems} item
+                      </p>
+                    </div>
+
+                    {isAdmin &&
+                      !isVoid &&
+                      onVoidOwnerWithdrawal &&
+                      (confirmVoidWithdrawalId === w.id ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onVoidOwnerWithdrawal(w.id);
+                              setConfirmVoidWithdrawalId(null);
+                            }}
+                            className="min-h-[40px] rounded-xl bg-rose-700 px-3 text-xs font-semibold text-white whitespace-nowrap"
+                          >
+                            Ya, Batalkan
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmVoidWithdrawalId(null)}
+                            className="min-h-[40px] rounded-xl border border-slate-200 px-2.5 text-xs font-semibold text-slate-600"
+                          >
+                            Tutup
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmVoidWithdrawalId(w.id)}
+                          title="Batalkan pengambilan & kembalikan stok"
+                          aria-label={`Batalkan ${w.withdrawalNumber}`}
+                          className="flex h-10 w-10 items-center justify-center rounded-xl text-rose-600 hover:bg-rose-50"
+                        >
+                          <Ban className="h-4 w-4" />
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {/* Transaction History List */}
       <div
         id="riwayat-transaksi"
@@ -652,6 +987,8 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({
               const isVoid = tx.status === 'void';
               const isReady = Boolean(tx.orderReadyAt);
               const isCalling = callingTxId === tx.id;
+              const isUnpaid = !isVoid && tx.paymentStatus === 'unpaid';
+              const remainingDebt = Math.max(0, tx.total - tx.paidAmount);
               return (
                 <div
                   key={tx.id}
@@ -670,6 +1007,16 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({
                         {tx.customerName ? ` · ${tx.customerName}` : ''}
                         {isVoid ? ' · Dibatalkan' : ''}
                       </span>
+                      {isUnpaid && (
+                        <span className="text-xs font-bold text-amber-700">
+                          · Terhutang{tx.dueDate ? ` (Tempo ${formatShortDateID(tx.dueDate)})` : ''} · Sisa {formatRupiah(remainingDebt)}
+                        </span>
+                      )}
+                      {!isVoid && !isUnpaid && tx.paymentMethod === 'hutang' && (
+                        <span className="text-xs font-semibold text-teal-700">
+                          · Lunas
+                        </span>
+                      )}
                       {!isVoid && tx.requiresCall && isReady && tx.orderReadyAt && (
                         <span className="text-xs font-semibold text-teal-700">
                           · Siap {formatTimeOnlyID(tx.orderReadyAt)}
@@ -693,6 +1040,8 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({
                       className={`font-mono text-sm font-bold ${
                         isVoid
                           ? 'text-slate-400 line-through'
+                          : isUnpaid
+                          ? 'text-amber-800'
                           : 'text-slate-900'
                       }`}
                     >
@@ -700,6 +1049,17 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({
                     </span>
 
                     <div className="flex items-center gap-1.5">
+                      {isUnpaid && onRequestSettleDebt && (
+                        <button
+                          type="button"
+                          onClick={() => onRequestSettleDebt(tx)}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-amber-600 px-3 text-xs font-bold text-white hover:bg-amber-700 whitespace-nowrap"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>Lunasi</span>
+                        </button>
+                      )}
+
                       {!isVoid && tx.requiresCall && onCallOrderReady && (
                         <button
                           type="button"
