@@ -318,11 +318,19 @@ function createSchema(db: Database): void {
     CREATE INDEX IF NOT EXISTS idx_return_items_rid ON transaction_return_items(return_id);
   `);
 
-  const prodCols = queryRows<{ name: string }>(
-    db,
-    'PRAGMA table_info(products)'
-  );
-  if (!prodCols.some((c) => c.name === 'requires_preparation')) {
+  function hasColumn(table: string, column: string): boolean {
+    try {
+      const cols = queryRows<{ name: string }>(
+        db,
+        `PRAGMA table_info(${table})`
+      );
+      return cols.some((c) => c.name.toLowerCase() === column.toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+
+  if (!hasColumn('products', 'requires_preparation')) {
     db.run(
       'ALTER TABLE products ADD COLUMN requires_preparation INTEGER DEFAULT 1'
     );
@@ -330,23 +338,19 @@ function createSchema(db: Database): void {
       "UPDATE products SET requires_preparation = 0 WHERE category_id = 'cat_kemasan' OR id IN ('prod_air', 'prod_tehbotol', 'prod_keripik')"
     );
   }
-  if (!prodCols.some((c) => c.name === 'min_stock')) {
+  if (!hasColumn('products', 'min_stock')) {
     db.run('ALTER TABLE products ADD COLUMN min_stock INTEGER DEFAULT 5');
   }
-  if (!prodCols.some((c) => c.name === 'wholesale_min_qty')) {
+  if (!hasColumn('products', 'wholesale_min_qty')) {
     db.run(
       'ALTER TABLE products ADD COLUMN wholesale_min_qty INTEGER DEFAULT 0'
     );
   }
-  if (!prodCols.some((c) => c.name === 'wholesale_price')) {
+  if (!hasColumn('products', 'wholesale_price')) {
     db.run('ALTER TABLE products ADD COLUMN wholesale_price INTEGER DEFAULT 0');
   }
 
-  const txItemCols = queryRows<{ name: string }>(
-    db,
-    'PRAGMA table_info(transaction_items)'
-  );
-  if (!txItemCols.some((c) => c.name === 'requires_preparation')) {
+  if (!hasColumn('transaction_items', 'requires_preparation')) {
     db.run(
       'ALTER TABLE transaction_items ADD COLUMN requires_preparation INTEGER DEFAULT 1'
     );
@@ -358,32 +362,28 @@ function createSchema(db: Database): void {
        )`
     );
   }
-  if (!txItemCols.some((c) => c.name === 'returned_qty')) {
+  if (!hasColumn('transaction_items', 'returned_qty')) {
     db.run(
       'ALTER TABLE transaction_items ADD COLUMN returned_qty INTEGER DEFAULT 0'
     );
   }
-  if (!txItemCols.some((c) => c.name === 'item_discount')) {
+  if (!hasColumn('transaction_items', 'item_discount')) {
     db.run(
       'ALTER TABLE transaction_items ADD COLUMN item_discount INTEGER DEFAULT 0'
     );
   }
-  if (!txItemCols.some((c) => c.name === 'is_wholesale')) {
+  if (!hasColumn('transaction_items', 'is_wholesale')) {
     db.run(
       'ALTER TABLE transaction_items ADD COLUMN is_wholesale INTEGER DEFAULT 0'
     );
   }
 
-  const txCols = queryRows<{ name: string }>(
-    db,
-    'PRAGMA table_info(transactions)'
-  );
-  if (!txCols.some((c) => c.name === 'order_ready_at')) {
+  if (!hasColumn('transactions', 'order_ready_at')) {
     db.run(
       "ALTER TABLE transactions ADD COLUMN order_ready_at TEXT DEFAULT ''"
     );
   }
-  if (!txCols.some((c) => c.name === 'requires_call')) {
+  if (!hasColumn('transactions', 'requires_call')) {
     db.run(
       'ALTER TABLE transactions ADD COLUMN requires_call INTEGER DEFAULT 1'
     );
@@ -399,47 +399,47 @@ function createSchema(db: Database): void {
        )`
     );
   }
-  if (!txCols.some((c) => c.name === 'payment_status')) {
+  if (!hasColumn('transactions', 'payment_status')) {
     db.run(
       "ALTER TABLE transactions ADD COLUMN payment_status TEXT DEFAULT 'paid'"
     );
   }
-  if (!txCols.some((c) => c.name === 'due_date')) {
+  if (!hasColumn('transactions', 'due_date')) {
     db.run("ALTER TABLE transactions ADD COLUMN due_date TEXT DEFAULT ''");
   }
-  if (!txCols.some((c) => c.name === 'paid_at')) {
+  if (!hasColumn('transactions', 'paid_at')) {
     db.run("ALTER TABLE transactions ADD COLUMN paid_at TEXT DEFAULT ''");
     db.run(
-      "UPDATE transactions SET paid_at = created_at WHERE COALESCE(payment_status, 'paid') = 'paid' AND (paid_at IS NULL OR paid_at = '')"
+      `UPDATE transactions SET paid_at = created_at WHERE COALESCE(payment_status, 'paid') = 'paid' AND (paid_at IS NULL OR paid_at = '')`
     );
   }
-  if (!txCols.some((c) => c.name === 'settled_method')) {
+  if (!hasColumn('transactions', 'settled_method')) {
     db.run(
       "ALTER TABLE transactions ADD COLUMN settled_method TEXT DEFAULT ''"
     );
   }
-  if (!txCols.some((c) => c.name === 'tax_amount')) {
+  if (!hasColumn('transactions', 'tax_amount')) {
     db.run('ALTER TABLE transactions ADD COLUMN tax_amount INTEGER DEFAULT 0');
   }
-  if (!txCols.some((c) => c.name === 'service_charge_amount')) {
+  if (!hasColumn('transactions', 'service_charge_amount')) {
     db.run(
       'ALTER TABLE transactions ADD COLUMN service_charge_amount INTEGER DEFAULT 0'
     );
   }
-  if (!txCols.some((c) => c.name === 'returned_amount')) {
+  if (!hasColumn('transactions', 'returned_amount')) {
     db.run(
       'ALTER TABLE transactions ADD COLUMN returned_amount INTEGER DEFAULT 0'
     );
   }
-  if (!txCols.some((c) => c.name === 'customer_phone')) {
+  if (!hasColumn('transactions', 'customer_phone')) {
     db.run(
       "ALTER TABLE transactions ADD COLUMN customer_phone TEXT DEFAULT ''"
     );
   }
-  if (!txCols.some((c) => c.name === 'cashier_id')) {
+  if (!hasColumn('transactions', 'cashier_id')) {
     db.run("ALTER TABLE transactions ADD COLUMN cashier_id TEXT DEFAULT ''");
   }
-  if (!txCols.some((c) => c.name === 'cashier_name')) {
+  if (!hasColumn('transactions', 'cashier_name')) {
     db.run(
       "ALTER TABLE transactions ADD COLUMN cashier_name TEXT DEFAULT ''"
     );

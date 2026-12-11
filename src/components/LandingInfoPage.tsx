@@ -94,14 +94,32 @@ export const LandingInfoPage: React.FC<LandingInfoPageProps> = ({
             Seluruh transaksi, katalog barang, dan data akun tersimpan lokal di SQLite perangkat tanpa ketergantungan koneksi internet, dilengkapi pemisahan peran Admin &amp; Kasir.
           </p>
           <div className="mt-5 flex flex-wrap items-center gap-3">
-            <a
-              href="/Panduan-Penggunaan-LokaKasir.pdf"
-              download="Panduan-Penggunaan-LokaKasir.pdf"
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-teal-700 px-5 text-xs font-bold text-white shadow-sm transition hover:bg-teal-800 whitespace-nowrap shrink-0"
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const res = await fetch('/Panduan-Penggunaan-LokaKasir.pdf');
+                  if (!res.ok) throw new Error('PDF tidak ditemukan');
+                  const blob = await res.blob();
+                  const url = window.URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = 'Panduan-Penggunaan-LokaKasir.pdf';
+                  document.body.appendChild(a);
+                  a.click();
+                  setTimeout(() => {
+                    document.body.removeChild(a);
+                    window.URL.revokeObjectURL(url);
+                  }, 100);
+                } catch {
+                  window.open('/Panduan-Penggunaan-LokaKasir.pdf', '_blank');
+                }
+              }}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-teal-700 px-5 text-xs font-bold text-white shadow-sm transition hover:bg-teal-800 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <FileDown className="h-4 w-4 shrink-0" />
               <span>Unduh Buku Panduan PDF</span>
-            </a>
+            </button>
           </div>
         </section>
 

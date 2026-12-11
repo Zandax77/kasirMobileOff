@@ -1297,14 +1297,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          <a
-            href="/Panduan-Penggunaan-LokaKasir.pdf"
-            download="Panduan-Penggunaan-LokaKasir.pdf"
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-teal-700 px-4 text-xs font-bold text-white shadow-sm hover:bg-teal-800 whitespace-nowrap shrink-0"
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const res = await fetch('/Panduan-Penggunaan-LokaKasir.pdf');
+                if (!res.ok) throw new Error('PDF tidak ditemukan');
+                const blob = await res.blob();
+                const url = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'Panduan-Penggunaan-LokaKasir.pdf';
+                document.body.appendChild(a);
+                a.click();
+                setTimeout(() => {
+                  document.body.removeChild(a);
+                  window.URL.revokeObjectURL(url);
+                }, 100);
+              } catch {
+                window.open('/Panduan-Penggunaan-LokaKasir.pdf', '_blank');
+              }
+            }}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-teal-700 px-4 text-xs font-bold text-white shadow-sm hover:bg-teal-800 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="h-4 w-4 shrink-0" />
             <span>Unduh Panduan PDF</span>
-          </a>
+          </button>
         </div>
       </div>
 
