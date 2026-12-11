@@ -25,6 +25,9 @@ interface ProductFormModalProps {
     price: number;
     costPrice: number;
     stock: number;
+    minStock: number;
+    wholesaleMinQty: number;
+    wholesalePrice: number;
     barcode: string;
     unit: string;
     imageData: string;
@@ -53,6 +56,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [price, setPrice] = useState('');
   const [costPrice, setCostPrice] = useState('');
   const [stock, setStock] = useState('20');
+  const [minStock, setMinStock] = useState('5');
+  const [wholesaleMinQty, setWholesaleMinQty] = useState('');
+  const [wholesalePrice, setWholesalePrice] = useState('');
   const [barcode, setBarcode] = useState('');
   const [unit, setUnit] = useState('porsi');
   const [imageData, setImageData] = useState('');
@@ -71,6 +77,17 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setPrice(String(editingProduct.price));
       setCostPrice(editingProduct.costPrice ? String(editingProduct.costPrice) : '');
       setStock(String(editingProduct.stock));
+      setMinStock(String(editingProduct.minStock ?? 5));
+      setWholesaleMinQty(
+        editingProduct.wholesaleMinQty > 1
+          ? String(editingProduct.wholesaleMinQty)
+          : ''
+      );
+      setWholesalePrice(
+        editingProduct.wholesalePrice > 0
+          ? String(editingProduct.wholesalePrice)
+          : ''
+      );
       setBarcode(editingProduct.barcode || '');
       setUnit(editingProduct.unit || 'porsi');
       setImageData(editingProduct.imageData || '');
@@ -84,6 +101,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setPrice('');
       setCostPrice('');
       setStock('25');
+      setMinStock('5');
+      setWholesaleMinQty('');
+      setWholesalePrice('');
       setBarcode('');
       setUnit('porsi');
       setImageData('');
@@ -126,6 +146,15 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     const numPrice = Number(price.replace(/\D/g, ''));
     const numCost = Number(costPrice.replace(/\D/g, '')) || 0;
     const numStock = Math.max(0, Number(stock.replace(/\D/g, '')) || 0);
+    const numMinStock = Math.max(0, Number(minStock.replace(/\D/g, '')) || 0);
+    const numWholesaleQty = Math.max(
+      0,
+      Number(wholesaleMinQty.replace(/\D/g, '')) || 0
+    );
+    const numWholesalePrice = Math.max(
+      0,
+      Number(wholesalePrice.replace(/\D/g, '')) || 0
+    );
 
     if (!name.trim()) {
       setError('Nama produk wajib diisi.');
@@ -139,6 +168,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setError('Harga jual harus lebih dari Rp 0.');
       return;
     }
+    if (numWholesaleQty > 1 && numWholesalePrice <= 0) {
+      setError('Masukkan harga grosir jika minimal qty grosir diisi.');
+      return;
+    }
 
     setIsSaving(true);
     try {
@@ -149,6 +182,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         price: numPrice,
         costPrice: numCost,
         stock: numStock,
+        minStock: numMinStock,
+        wholesaleMinQty: numWholesaleQty > 1 ? numWholesaleQty : 0,
+        wholesalePrice: numWholesaleQty > 1 ? numWholesalePrice : 0,
         barcode: barcode.trim(),
         unit,
         imageData,
@@ -427,8 +463,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             </div>
           </div>
 
-          {/* Stock & Unit */}
-          <div className="grid grid-cols-2 gap-3">
+          {/* Stock, Min Stock & Unit */}
+          <div className="grid grid-cols-3 gap-3">
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-700">
                 Stok Tersedia
@@ -438,7 +474,20 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 inputMode="numeric"
                 value={stock}
                 onChange={(e) => setStock(e.target.value.replace(/\D/g, ''))}
-                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 font-mono text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-mono text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Stok Min.
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={minStock}
+                onChange={(e) => setMinStock(e.target.value.replace(/\D/g, ''))}
+                placeholder="5"
+                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-mono text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
               />
             </div>
             <div>
@@ -448,7 +497,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               <select
                 value={unit}
                 onChange={(e) => setUnit(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
               >
                 {UNITS.map((u) => (
                   <option key={u} value={u}>
@@ -456,6 +505,50 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   </option>
                 ))}
               </select>
+            </div>
+          </div>
+
+          {/* Wholesale Tier (Opsional) */}
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5 space-y-2.5">
+            <div>
+              <p className="text-xs font-bold text-slate-900">
+                Harga Grosir Otomatis (Opsional)
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Berlaku otomatis jika pembeli membeli minimal sejumlah qty tertentu.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Minimal Beli (Qty)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={wholesaleMinQty}
+                  onChange={(e) =>
+                    setWholesaleMinQty(e.target.value.replace(/\D/g, ''))
+                  }
+                  placeholder="Contoh: 12"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Harga Grosir / Unit (Rp)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={wholesalePrice}
+                  onChange={(e) =>
+                    setWholesalePrice(e.target.value.replace(/\D/g, ''))
+                  }
+                  placeholder="Contoh: 4500"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                />
+              </div>
             </div>
           </div>
 

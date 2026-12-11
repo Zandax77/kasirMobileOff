@@ -1,20 +1,37 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BellRing,
+  Clock,
   CreditCard,
+  Layers,
   Minus,
   Package,
+  PauseCircle,
+  Play,
   Plus,
   QrCode,
   Search,
   ShoppingBag,
+  Tag,
   Trash2,
   UserCheck,
   Volume2,
   X,
 } from 'lucide-react';
-import type { CartItem, Category, Product, Transaction } from '../types/pos';
-import { formatRupiah, formatTimeOnlyID } from '../utils/format';
+import type {
+  CartItem,
+  CashierShift,
+  Category,
+  HeldOrder,
+  Product,
+  Transaction,
+} from '../types/pos';
+import {
+  calculateCartTotals,
+  formatRupiah,
+  formatTimeOnlyID,
+  getEffectiveCartItemPricing,
+} from '../utils/format';
 import { ProductThumbnail } from './ProductThumbnail';
 
 interface CashierViewProps {
@@ -22,12 +39,19 @@ interface CashierViewProps {
   categories: Category[];
   cart: CartItem[];
   todayTransactions?: Transaction[];
+  activeShift?: CashierShift | null;
+  heldOrders?: HeldOrder[];
   onAddToCart: (product: Product) => void;
   onUpdateQty: (productId: string, delta: number) => void;
+  onUpdateItemDiscount?: (productId: string, discount: number) => void;
   onClearCart: () => void;
   onOpenScanner: () => void;
   onBarcodeScanned: (code: string) => void;
   onOpenCheckout: () => void;
+  onOpenShiftModal?: (tab?: 'shift' | 'expense') => void;
+  onHoldCart?: (label: string, note: string) => Promise<void>;
+  onResumeHeldOrder?: (order: HeldOrder) => Promise<void>;
+  onDeleteHeldOrder?: (orderId: string) => Promise<void>;
   onCallOrderReady?: (tx: Transaction) => void;
   onCallCustomName?: (label: string) => void;
   onOpenOwnerWithdrawal?: (fromCart: boolean) => void;
@@ -38,12 +62,19 @@ export const CashierView: React.FC<CashierViewProps> = ({
   categories,
   cart,
   todayTransactions = [],
+  activeShift = null,
+  heldOrders = [],
   onAddToCart,
   onUpdateQty,
+  onUpdateItemDiscount,
   onClearCart,
   onOpenScanner,
   onBarcodeScanned,
   onOpenCheckout,
+  onOpenShiftModal,
+  onHoldCart,
+  onResumeHeldOrder,
+  onDeleteHeldOrder,
   onCallOrderReady,
   onCallCustomName,
   onOpenOwnerWithdrawal,
@@ -54,6 +85,11 @@ export const CashierView: React.FC<CashierViewProps> = ({
   const [callModalOpen, setCallModalOpen] = useState(false);
   const [customCallInput, setCustomCallInput] = useState('');
   const [callingId, setCallingId] = useState<string | null>(null);
+  const [editingDiscountId, setEditingDiscountId] = useState<string | null>(null);
+  const [holdFormOpen, setHoldFormOpen] = useState(false);
+  const [holdLabelInput, setHoldLabelInput] = useState('');
+  const [holdNoteInput, setHoldNoteInput] = useState('');
+  const [heldListOpen, setHeldListOpen] = useState(false);
 
   // Support external hardware USB/Bluetooth barcode scanners (keyboard wedge)
   const scanBufferRef = useRef<{ buffer: string; lastKeyTime: number }>({
@@ -118,7 +154,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
   );
 
   const subtotal = useMemo(
-    () => cart.reduce((sum, item) => sum + item.product.price * item.qty, 0),
+    () => calculateCartTotals(cart).subtotal,
     [cart]
   );
 
@@ -200,54 +236,121 @@ export const CashierView: React.FC<CashierViewProps> = ({
       ) : (
         <>
           <div className="flex-1 divide-y divide-slate-200/50 overflow-y-auto px-5 py-2">
-            {cart.map((item) => (
-              <div
-                key={item.product.id}
-                className="flex items-center justify-between gap-3 py-3"
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-semibold text-slate-900">
-                    {item.product.name}
-                  </p>
-                  <p className="mt-0.5 font-mono text-xs tabular-nums text-slate-500">
-                    {formatRupiah(item.product.price)}
-                    <span className="font-sans text-[11px] text-slate-400">
-                      {' · '}
-                      {item.product.requiresPreparation ? 'Diproses' : 'Langsung'}
-                    </span>
-                  </p>
-                </div>
+            {cart.map((item) => {
+              const pricing = getEffectiveCartItemPricing(item);
+              const isEditingDisc = editingDiscountId === item.product.id;
+              return (
+                <div key={item.product.id} className="py-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <p className="truncate text-sm font-semibold text-slate-900">
+                          {item.product.name}
+                        </p>
+                        {pricing.isWholesale && (
+                          <span className="shrink-0 rounded-md bg-teal-50 px-1.5 py-0.5 text-[10px] font-bold text-teal-800">
+                            Grosir
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 font-mono text-xs tabular-nums text-slate-500">
+                        {formatRupiah(pricing.unitPrice)}
+                        {pricing.isWholesale && (
+                          <span className="ml-1 text-[10px] line-through text-slate-400">
+                            {formatRupiah(item.product.price)}
+                          </span>
+                        )}
+                        <span className="font-sans text-[11px] text-slate-400">
+                          {' · '}
+                          {item.product.requiresPreparation ? 'Diproses' : 'Langsung'}
+                        </span>
+                      </p>
+                    </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onUpdateQty(item.product.id, -1)}
-                    aria-label={`Kurangi ${item.product.name}`}
-                    className="ios-glass-subtle flex h-10 w-10 items-center justify-center rounded-xl text-slate-700 hover:bg-white active:scale-95"
-                  >
-                    <Minus className="h-4 w-4" />
-                  </button>
-                  <span className="w-7 text-center font-mono text-sm font-bold tabular-nums text-slate-900">
-                    {item.qty}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onUpdateQty(item.product.id, 1)}
-                    aria-label={`Tambah ${item.product.name}`}
-                    className="ios-glass-subtle flex h-10 w-10 items-center justify-center rounded-xl text-slate-700 hover:bg-white active:scale-95"
-                  >
-                    <Plus className="h-4 w-4" />
-                  </button>
-                </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateQty(item.product.id, -1)}
+                        aria-label={`Kurangi ${item.product.name}`}
+                        className="ios-glass-subtle flex h-9 w-9 items-center justify-center rounded-xl text-slate-700 hover:bg-white active:scale-95"
+                      >
+                        <Minus className="h-3.5 w-3.5" />
+                      </button>
+                      <span className="w-6 text-center font-mono text-sm font-bold tabular-nums text-slate-900">
+                        {item.qty}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateQty(item.product.id, 1)}
+                        aria-label={`Tambah ${item.product.name}`}
+                        className="ios-glass-subtle flex h-9 w-9 items-center justify-center rounded-xl text-slate-700 hover:bg-white active:scale-95"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
 
-                <div className="w-20 text-right font-mono text-xs font-bold tabular-nums text-slate-900 shrink-0">
-                  {formatRupiah(item.product.price * item.qty)}
+                    <div className="w-20 text-right shrink-0">
+                      <p className="font-mono text-xs font-bold tabular-nums text-slate-900">
+                        {formatRupiah(pricing.lineNet)}
+                      </p>
+                      {pricing.lineDiscount > 0 && (
+                        <p className="font-mono text-[10px] text-rose-600">
+                          -{formatRupiah(pricing.lineDiscount)}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {onUpdateItemDiscount && (
+                    <div className="flex items-center justify-between gap-2">
+                      {isEditingDisc ? (
+                        <div className="flex w-full items-center gap-1.5">
+                          <span className="text-[11px] font-semibold text-slate-500">
+                            Diskon item (Rp):
+                          </span>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={item.itemDiscount ? String(item.itemDiscount) : ''}
+                            onChange={(e) =>
+                              onUpdateItemDiscount(
+                                item.product.id,
+                                Number(e.target.value.replace(/\D/g, '')) || 0
+                              )
+                            }
+                            placeholder="0"
+                            className="min-h-[34px] flex-1 rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setEditingDiscountId(null)}
+                            className="min-h-[34px] rounded-lg bg-teal-700 px-2.5 text-[11px] font-bold text-white"
+                          >
+                            OK
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setEditingDiscountId(item.product.id)}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 hover:underline"
+                        >
+                          <Tag className="h-3 w-3" />
+                          <span>
+                            {pricing.lineDiscount > 0
+                              ? `Ubah diskon (-${formatRupiah(pricing.lineDiscount)})`
+                              : 'Beri diskon item'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
-          <div className="border-t border-slate-200/60 bg-white/45 p-5 space-y-3">
+          <div className="border-t border-slate-200/60 bg-white/45 p-5 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-600">
                 Total
@@ -256,17 +359,35 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 {formatRupiah(subtotal)}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setMobileCartOpen(false);
-                onOpenCheckout();
-              }}
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-teal-700 px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-teal-800 active:scale-[0.99]"
-            >
-              <CreditCard className="h-4 w-4" />
-              <span>Bayar</span>
-            </button>
+            <div className="flex gap-2">
+              {onHoldCart && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileCartOpen(false);
+                    setHoldLabelInput('');
+                    setHoldNoteInput('');
+                    setHoldFormOpen(true);
+                  }}
+                  title="Tahan sementara pesanan ini untuk dilayani nanti"
+                  className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-white px-4 text-xs font-bold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                >
+                  <PauseCircle className="h-4 w-4 text-amber-600" />
+                  <span>Tahan</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileCartOpen(false);
+                  onOpenCheckout();
+                }}
+                className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-2xl bg-teal-700 px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-teal-800 active:scale-[0.99]"
+              >
+                <CreditCard className="h-4 w-4" />
+                <span>Bayar</span>
+              </button>
+            </div>
             {onOpenOwnerWithdrawal && (
               <button
                 type="button"
@@ -290,9 +411,9 @@ export const CashierView: React.FC<CashierViewProps> = ({
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       {/* Left: Catalog & Controls */}
       <div className="space-y-4 lg:col-span-7 xl:col-span-8">
-        {/* Search + Scan + Panggil Pesanan Bar */}
-        <div className="flex gap-2">
-          <div className="relative flex-1 min-w-0">
+        {/* Search + Shift + Held + Call + Scan Bar */}
+        <div className="flex flex-wrap gap-2">
+          <div className="relative flex-1 min-w-[180px]">
             <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="search"
@@ -302,13 +423,48 @@ export const CashierView: React.FC<CashierViewProps> = ({
               className="ios-glass min-h-[46px] w-full rounded-2xl pr-3 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:bg-white/90 focus:outline-none"
             />
           </div>
+          {onOpenShiftModal && (
+            <button
+              type="button"
+              onClick={() => onOpenShiftModal('shift')}
+              aria-label="Shift Kasir dan Pengeluaran"
+              title="Buka/Tutup Shift Kasir & Catat Pengeluaran"
+              className={`inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-2xl px-3 text-xs font-bold transition active:scale-[0.98] whitespace-nowrap shrink-0 ${
+                activeShift
+                  ? 'border border-teal-300 bg-teal-50/90 text-teal-900 hover:bg-teal-100'
+                  : 'ios-glass-subtle text-slate-800 hover:bg-white'
+              }`}
+            >
+              <Clock className="h-4 w-4 text-teal-700" />
+              <span className="hidden sm:inline">
+                {activeShift ? 'Shift Aktif' : 'Shift'}
+              </span>
+            </button>
+          )}
+          {onResumeHeldOrder && (
+            <button
+              type="button"
+              onClick={() => setHeldListOpen(true)}
+              aria-label="Pesanan Tertahan"
+              title="Daftar Pesanan Tertahan / Open Bill"
+              className="ios-glass-subtle relative inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-2xl px-3 text-xs font-bold text-slate-800 transition hover:bg-white active:scale-[0.98] whitespace-nowrap shrink-0"
+            >
+              <Layers className="h-4 w-4 text-amber-600" />
+              <span className="hidden md:inline">Antrean</span>
+              {heldOrders.length > 0 && (
+                <span className="flex h-5 min-w-[20px] items-center justify-center rounded-md bg-amber-600 px-1 font-mono text-[10px] font-bold text-white">
+                  {heldOrders.length}
+                </span>
+              )}
+            </button>
+          )}
           {onCallOrderReady && (
             <button
               type="button"
               onClick={() => setCallModalOpen(true)}
               aria-label="Panggil Pesanan Siap"
               title="Panggil Pembeli / Pesanan Siap (Suara)"
-              className="ios-glass-strong relative inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-2xl px-3.5 text-xs font-bold text-slate-900 transition hover:bg-white active:scale-[0.98] whitespace-nowrap shrink-0"
+              className="ios-glass-strong relative inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-2xl px-3 text-xs font-bold text-slate-900 transition hover:bg-white active:scale-[0.98] whitespace-nowrap shrink-0"
             >
               <BellRing className="h-4 w-4 text-teal-700" />
               <span>Panggil</span>
@@ -647,6 +803,175 @@ export const CashierView: React.FC<CashierViewProps> = ({
                   </p>
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Hold Cart Modal */}
+      {holdFormOpen && onHoldCart && (
+        <div className="no-print fixed inset-0 z-50 flex items-end justify-center bg-slate-950/50 backdrop-blur-md sm:items-center sm:p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await onHoldCart(
+                holdLabelInput.trim() || `Pesanan ${heldOrders.length + 1}`,
+                holdNoteInput.trim()
+              );
+              setHoldFormOpen(false);
+            }}
+            className="ios-glass-strong flex w-full max-w-md flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200/60 px-5 py-4">
+              <div className="flex items-center gap-2.5">
+                <PauseCircle className="h-5 w-5 text-amber-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Tahan Pesanan (Open Bill)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHoldFormOpen(false)}
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3.5">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Nama Pelanggan / Nomor Meja *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={holdLabelInput}
+                  onChange={(e) => setHoldLabelInput(e.target.value)}
+                  placeholder="Contoh: Meja 4 / Ibu Ani"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Catatan (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={holdNoteInput}
+                  onChange={(e) => setHoldNoteInput(e.target.value)}
+                  placeholder="Contoh: Tambah es setelah makan"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                />
+              </div>
+            </div>
+            <div className="border-t border-slate-200 bg-white p-4 flex gap-2.5">
+              <button
+                type="button"
+                onClick={() => setHoldFormOpen(false)}
+                className="min-h-[44px] flex-1 rounded-xl border border-slate-200 text-xs font-bold text-slate-700"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="min-h-[44px] flex-[2] rounded-xl bg-amber-600 text-xs font-bold text-white hover:bg-amber-700"
+              >
+                Simpan ke Antrean
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Held Orders List Modal */}
+      {heldListOpen && onResumeHeldOrder && (
+        <div className="no-print fixed inset-0 z-50 flex items-end justify-center bg-slate-950/50 backdrop-blur-md sm:items-center sm:p-4">
+          <div className="ios-glass-strong flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl">
+            <div className="flex items-center justify-between border-b border-slate-200/60 px-5 py-4">
+              <div className="flex items-center gap-2.5">
+                <Layers className="h-5 w-5 text-amber-600" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Antrean Pesanan Tertahan ({heldOrders.length})
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Lanjutkan pesanan kembali ke keranjang kasir
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHeldListOpen(false)}
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5">
+              {heldOrders.length === 0 ? (
+                <p className="py-8 text-center text-xs text-slate-500">
+                  Tidak ada pesanan yang sedang ditahan.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-200/60 overflow-hidden rounded-2xl border border-slate-200 bg-white">
+                  {heldOrders.map((order) => {
+                    const orderTotal = calculateCartTotals(order.items).subtotal;
+                    return (
+                      <div
+                        key={order.id}
+                        className="flex flex-col gap-2.5 p-4 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-bold text-slate-900">
+                              {order.label}
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-400">
+                              · {formatTimeOnlyID(order.createdAt)}
+                            </span>
+                          </div>
+                          <p className="truncate text-xs text-slate-600">
+                            {order.items
+                              .map((it) => `${it.product.name} (${it.qty}x)`)
+                              .join(', ')}
+                          </p>
+                          {order.note && (
+                            <p className="text-[11px] text-amber-800">
+                              Catatan: {order.note}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between gap-2 shrink-0 sm:justify-end">
+                          <span className="font-mono text-xs font-bold text-slate-900">
+                            {formatRupiah(orderTotal)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onResumeHeldOrder(order);
+                              setHeldListOpen(false);
+                            }}
+                            className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-teal-700 px-3 text-xs font-bold text-white hover:bg-teal-800 whitespace-nowrap"
+                          >
+                            <Play className="h-3.5 w-3.5" />
+                            <span>Lanjut</span>
+                          </button>
+                          {onDeleteHeldOrder && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteHeldOrder(order.id)}
+                              aria-label={`Hapus ${order.label}`}
+                              className="flex h-9 w-9 items-center justify-center rounded-xl text-rose-600 hover:bg-rose-50"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         </div>

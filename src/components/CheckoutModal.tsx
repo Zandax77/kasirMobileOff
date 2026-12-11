@@ -26,6 +26,7 @@ import type {
 import {
   addDaysToDateString,
   buildDynamicQrisPayload,
+  calculateCartTotals,
   formatRupiah,
   formatShortDateID,
   getLocalDateString,
@@ -54,6 +55,7 @@ interface CheckoutModalProps {
     paidAmount: number;
     discount: number;
     customerName: string;
+    customerPhone: string;
     note: string;
     dueDate: string;
     requiresCall: boolean;
@@ -88,6 +90,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [dpInput, setDpInput] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
   const [note, setNote] = useState('');
   const [qrisDataUrl, setQrisDataUrl] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -115,16 +118,24 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     [items]
   );
 
-  const subtotal = useMemo(
-    () => items.reduce((sum, it) => sum + it.product.price * it.qty, 0),
-    [items]
+  const parsedOrderDiscount = Number(discountInput.replace(/\D/g, '')) || 0;
+  const totals = useMemo(
+    () =>
+      calculateCartTotals(
+        items,
+        parsedOrderDiscount,
+        settings.taxRatePercent,
+        settings.serviceChargePercent
+      ),
+    [
+      items,
+      parsedOrderDiscount,
+      settings.taxRatePercent,
+      settings.serviceChargePercent,
+    ]
   );
-
-  const discount = Math.min(
-    subtotal,
-    Math.max(0, Number(discountInput.replace(/\D/g, '')) || 0)
-  );
-  const total = Math.max(0, subtotal - discount);
+  const discount = totals.orderDiscount;
+  const total = totals.total;
 
   const paidAmount =
     paymentMethod === 'tunai'
@@ -150,6 +161,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setDueDate(addDaysToDateString(today, 7));
       setDiscountInput('');
       setCustomerName('');
+      setCustomerPhone('');
       setNote('');
       setPaymentMethod('tunai');
       setVerifyStep('none');
@@ -220,6 +232,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         paidAmount,
         discount,
         customerName,
+        customerPhone,
         note,
         dueDate: paymentMethod === 'hutang' ? dueDate : '',
         requiresCall,
@@ -714,11 +727,64 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </div>
           )}
 
+          {/* Tax / Service / Item Discount Breakdown */}
+          {(totals.itemDiscountTotal > 0 ||
+            totals.serviceChargeAmount > 0 ||
+            totals.taxAmount > 0 ||
+            discount > 0) && (
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/90 px-4 py-3 text-xs space-y-1">
+              <div className="flex justify-between text-slate-600">
+                <span>Subtotal Produk</span>
+                <span className="font-mono font-semibold tabular-nums">
+                  {formatRupiah(totals.grossSubtotal)}
+                </span>
+              </div>
+              {totals.itemDiscountTotal > 0 && (
+                <div className="flex justify-between text-rose-700">
+                  <span>Diskon Item</span>
+                  <span className="font-mono font-semibold tabular-nums">
+                    -{formatRupiah(totals.itemDiscountTotal)}
+                  </span>
+                </div>
+              )}
+              {discount > 0 && (
+                <div className="flex justify-between text-rose-700">
+                  <span>Diskon Nota</span>
+                  <span className="font-mono font-semibold tabular-nums">
+                    -{formatRupiah(discount)}
+                  </span>
+                </div>
+              )}
+              {totals.serviceChargeAmount > 0 && (
+                <div className="flex justify-between text-slate-700">
+                  <span>Biaya Layanan ({settings.serviceChargePercent}%)</span>
+                  <span className="font-mono font-semibold tabular-nums">
+                    +{formatRupiah(totals.serviceChargeAmount)}
+                  </span>
+                </div>
+              )}
+              {totals.taxAmount > 0 && (
+                <div className="flex justify-between text-slate-700">
+                  <span>Pajak / PB1 ({settings.taxRatePercent}%)</span>
+                  <span className="font-mono font-semibold tabular-nums">
+                    +{formatRupiah(totals.taxAmount)}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between border-t border-slate-200 pt-1.5 font-bold text-slate-900">
+                <span>Total Akhir</span>
+                <span className="font-mono tabular-nums text-teal-800">
+                  {formatRupiah(total)}
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* Optional Discount & Customer Info */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Diskon (Rp, Opsional)
+                Diskon Nota (Rp, Opsional)
               </label>
               <input
                 type="text"
@@ -756,17 +822,33 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </div>
           </div>
 
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">
-              Catatan Pesanan (Opsional)
-            </label>
-            <input
-              type="text"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="Contoh: Pedas sedang, bungkus terpisah"
-              className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
-            />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                {paymentMethod === 'hutang'
+                  ? 'No. WhatsApp Pelanggan (Untuk Tagih WA)'
+                  : 'No. WhatsApp (Opsional)'}
+              </label>
+              <input
+                type="tel"
+                value={customerPhone}
+                onChange={(e) => setCustomerPhone(e.target.value)}
+                placeholder="0812xxxxxxxx"
+                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 font-mono text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Catatan Pesanan (Opsional)
+              </label>
+              <input
+                type="text"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="Contoh: Pedas sedang, bungkus"
+                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+              />
+            </div>
           </div>
 
           {/* Order Processing / Call Button Rule */}

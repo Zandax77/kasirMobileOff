@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Edit3,
+  FileSpreadsheet,
   FolderCog,
   Minus,
   Package,
@@ -9,6 +11,7 @@ import {
   QrCode,
   Search,
   Trash2,
+  Truck,
   UserCheck,
   UtensilsCrossed,
 } from 'lucide-react';
@@ -32,6 +35,8 @@ interface ProductsViewProps {
   onDeleteCategory: (id: string) => Promise<void>;
   onOpenScannerLookup: () => void;
   onOpenOwnerWithdrawal?: (initialProduct?: Product) => void;
+  onOpenStockPurchase?: () => void;
+  onOpenCsvModal?: () => void;
 }
 
 export const ProductsView: React.FC<ProductsViewProps> = ({
@@ -47,10 +52,12 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   onDeleteCategory,
   onOpenScannerLookup,
   onOpenOwnerWithdrawal,
+  onOpenStockPurchase,
+  onOpenCsvModal,
 }) => {
   const [search, setSearch] = useState('');
   const [filterCat, setFilterCat] = useState('all');
-  const [filterPrep, setFilterPrep] = useState<'all' | 'prep' | 'direct'>('all');
+  const [filterPrep, setFilterPrep] = useState<'all' | 'prep' | 'direct' | 'low'>('all');
   const [showCatManager, setShowCatManager] = useState(false);
   const [newCatName, setNewCatName] = useState('');
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
@@ -62,6 +69,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     [products]
   );
   const directCount = products.length - prepCount;
+  const lowStockCount = useMemo(
+    () => products.filter((p) => p.stock <= (p.minStock ?? 5)).length,
+    [products]
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -69,6 +80,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       if (filterCat !== 'all' && p.categoryId !== filterCat) return false;
       if (filterPrep === 'prep' && !p.requiresPreparation) return false;
       if (filterPrep === 'direct' && p.requiresPreparation) return false;
+      if (filterPrep === 'low' && p.stock > (p.minStock ?? 5)) return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -109,6 +121,26 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenStockPurchase && (
+            <button
+              type="button"
+              onClick={onOpenStockPurchase}
+              className="ios-glass-subtle inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl px-3.5 text-xs font-bold text-slate-800 hover:bg-white/90 whitespace-nowrap shrink-0"
+            >
+              <Truck className="h-4 w-4 text-teal-700" />
+              <span>Kulakan</span>
+            </button>
+          )}
+          {onOpenCsvModal && (
+            <button
+              type="button"
+              onClick={onOpenCsvModal}
+              className="ios-glass-subtle inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl px-3.5 text-xs font-bold text-slate-800 hover:bg-white/90 whitespace-nowrap shrink-0"
+            >
+              <FileSpreadsheet className="h-4 w-4 text-teal-700" />
+              <span>CSV</span>
+            </button>
+          )}
           {onOpenOwnerWithdrawal && (
             <button
               type="button"
@@ -300,6 +332,20 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             <PackageCheck className="h-3.5 w-3.5" />
             <span>Langsung Dibawa ({directCount})</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setFilterPrep('low')}
+            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-2xl px-3.5 text-xs font-bold transition whitespace-nowrap shrink-0 ${
+              filterPrep === 'low'
+                ? 'bg-amber-600 text-white shadow-sm'
+                : lowStockCount > 0
+                ? 'ios-glass-subtle text-amber-800 hover:bg-white/90'
+                : 'ios-glass-subtle text-slate-700 hover:bg-white/90'
+            }`}
+          >
+            <AlertTriangle className="h-3.5 w-3.5" />
+            <span>Stok Menipis ({lowStockCount})</span>
+          </button>
         </div>
         <p className="text-xs text-slate-500">
           Pilih <strong>Harus Diproses</strong> agar struk dilengkapi tombol Panggil suara, atau <strong>Langsung Dibawa</strong> untuk produk siap ambil.
@@ -338,7 +384,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     <span aria-hidden="true"> · </span>
                     <span>per {product.unit}</span>
                   </p>
-                  <p className="mt-1.5 font-mono text-sm font-bold text-teal-800">
+                  <p className="mt-1.5 font-mono text-sm font-bold tabular-nums text-teal-800">
                     {formatRupiah(product.price)}
                     {product.costPrice > 0 && (
                       <span className="ml-2 text-[11px] font-normal text-slate-400">
@@ -346,15 +392,19 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                       </span>
                     )}
                   </p>
-                  {product.barcode ? (
-                    <p className="mt-1 font-mono text-[11px] text-slate-500">
-                      Barcode: {product.barcode}
-                    </p>
-                  ) : (
-                    <p className="mt-1 text-[11px] text-slate-400">
-                      Menu visual tanpa barcode
+                  {product.wholesaleMinQty > 1 && product.wholesalePrice > 0 && (
+                    <p className="mt-0.5 font-mono text-[11px] font-semibold tabular-nums text-teal-700">
+                      Grosir ≥{product.wholesaleMinQty}: {formatRupiah(product.wholesalePrice)}
                     </p>
                   )}
+                  <p className="mt-1 font-mono text-[11px] text-slate-500">
+                    {product.barcode ? `Barcode: ${product.barcode}` : 'Menu visual tanpa barcode'}
+                    {product.stock <= (product.minStock ?? 5) && (
+                      <span className="ml-2 font-sans font-bold text-amber-700">
+                        · Stok Menipis (Min {product.minStock ?? 5})
+                      </span>
+                    )}
+                  </p>
                 </div>
               </div>
 
@@ -408,8 +458,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     <Minus className="h-3.5 w-3.5" />
                   </button>
                   <span
-                    className={`min-w-[32px] text-center font-mono text-xs font-bold ${
-                      product.stock <= 5 ? 'text-amber-700' : 'text-slate-900'
+                    className={`min-w-[32px] text-center font-mono text-xs font-bold tabular-nums ${
+                      product.stock <= (product.minStock ?? 5)
+                        ? 'text-amber-700'
+                        : 'text-slate-900'
                     }`}
                   >
                     {product.stock}

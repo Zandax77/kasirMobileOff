@@ -6,15 +6,19 @@ import {
   Check,
   Copy,
   Download,
+  MessageCircle,
   Printer,
+  RotateCcw,
   Share2,
   X,
 } from 'lucide-react';
 import type { StoreSettings, Transaction } from '../types/pos';
 import {
   blobToBase64,
+  buildDebtReminderText,
   buildReceiptPlainText,
   buildReceiptPrintHtml,
+  buildWhatsAppDebtReminderUrl,
   formatDateTimeID,
   formatRupiah,
   formatShortDateID,
@@ -29,9 +33,11 @@ import { BluetoothPrinterModal } from './BluetoothPrinterModal';
 interface ReceiptModalProps {
   transaction: Transaction | null;
   settings: StoreSettings;
+  isAdmin?: boolean;
   onSaveSettings: (next: StoreSettings) => Promise<void>;
   onCallOrderReady?: (tx: Transaction) => void;
   onRequestSettleDebt?: (tx: Transaction) => void;
+  onRequestPartialReturn?: (tx: Transaction) => void;
   onClose: () => void;
 }
 
@@ -50,9 +56,11 @@ function triggerBrowserDownload(blob: Blob, fileName: string): void {
 export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   transaction,
   settings,
+  isAdmin = false,
   onSaveSettings,
   onCallOrderReady,
   onRequestSettleDebt,
+  onRequestPartialReturn,
   onClose,
 }) => {
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -65,6 +73,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const receiptBarcode = encodeCode128B(transaction.receiptNumber);
   const isUnpaid = transaction.paymentStatus === 'unpaid';
   const remainingDebt = Math.max(0, transaction.total - transaction.paidAmount);
+  const waDebtUrl = isUnpaid
+    ? buildWhatsAppDebtReminderUrl(transaction, settings.storeName)
+    : null;
+  const hasReturnableItems =
+    transaction.status === 'completed' &&
+    transaction.items.some((i) => Math.max(0, i.qty - (i.returnedQty || 0)) > 0);
 
   const handlePrint = () => {
     setFeedback(null);
@@ -296,7 +310,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               </div>
               <div className="flex justify-between">
                 <span>Kasir</span>
-                <span>{settings.cashierName || 'Kasir'}</span>
+                <span>{transaction.cashierName || settings.cashierName || 'Kasir'}</span>
               </div>
               {transaction.customerName && (
                 <div className="flex justify-between">
@@ -332,15 +346,31 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 <div key={item.id}>
                   <p className="font-sans text-xs font-semibold text-slate-900">
                     {item.productName}
+                    {item.isWholesale && (
+                      <span className="ml-1 font-normal text-[10px] text-teal-700">
+                        (Grosir)
+                      </span>
+                    )}
                   </p>
                   <div className="flex justify-between text-[11px] text-slate-600">
                     <span>
                       {item.qty} x {formatRupiah(item.price)}
                     </span>
-                    <span className="font-semibold text-slate-900">
+                    <span className="font-semibold tabular-nums text-slate-900">
                       {formatRupiah(item.subtotal)}
                     </span>
                   </div>
+                  {item.itemDiscount > 0 && (
+                    <div className="flex justify-between text-[10px] text-rose-700">
+                      <span>Diskon item</span>
+                      <span>-{formatRupiah(item.itemDiscount)}</span>
+                    </div>
+                  )}
+                  {(item.returnedQty || 0) > 0 && (
+                    <p className="text-[10px] font-semibold text-amber-700">
+                      Retur: {item.returnedQty} item
+                    </p>
+                  )}
                 </div>
               ))}
             </div>
@@ -350,17 +380,39 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             <div className="space-y-1 text-xs">
               <div className="flex justify-between text-slate-600">
                 <span>Subtotal</span>
-                <span>{formatRupiah(transaction.subtotal)}</span>
+                <span className="tabular-nums">{formatRupiah(transaction.subtotal)}</span>
               </div>
               {transaction.discount > 0 && (
                 <div className="flex justify-between text-rose-700">
                   <span>Diskon</span>
-                  <span>-{formatRupiah(transaction.discount)}</span>
+                  <span className="tabular-nums">-{formatRupiah(transaction.discount)}</span>
+                </div>
+              )}
+              {transaction.serviceChargeAmount > 0 && (
+                <div className="flex justify-between text-slate-600">
+                  <span>Biaya Layanan</span>
+                  <span className="tabular-nums">
+                    {formatRupiah(transaction.serviceChargeAmount)}
+                  </span>
+                </div>
+              )}
+              {transaction.taxAmount > 0 && (
+                <div className="flex justify-between text-slate-600">
+                  <span>Pajak / PB1</span>
+                  <span className="tabular-nums">{formatRupiah(transaction.taxAmount)}</span>
+                </div>
+              )}
+              {transaction.returnedAmount > 0 && (
+                <div className="flex justify-between text-amber-700">
+                  <span>Retur Item</span>
+                  <span className="tabular-nums">
+                    -{formatRupiah(transaction.returnedAmount)}
+                  </span>
                 </div>
               )}
               <div className="flex justify-between pt-1 text-sm font-bold text-slate-900">
                 <span>TOTAL</span>
-                <span>{formatRupiah(transaction.total)}</span>
+                <span className="tabular-nums">{formatRupiah(transaction.total)}</span>
               </div>
               {transaction.paymentMethod === 'hutang' || isUnpaid ? (
                 <>
@@ -517,20 +569,58 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               <span>Salin Teks</span>
             </button>
           </div>
-          {transaction.status !== 'void' &&
-            isUnpaid &&
-            onRequestSettleDebt && (
-              <button
-                type="button"
-                onClick={() => onRequestSettleDebt(transaction)}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 text-xs font-bold text-white hover:bg-amber-700"
-              >
-                <CalendarClock className="h-4 w-4" />
-                <span>
-                  Lunasi / Bayar Hutang ({formatRupiah(remainingDebt)})
-                </span>
-              </button>
-            )}
+          {transaction.status !== 'void' && isUnpaid && (
+            <div className="flex flex-col gap-2 sm:flex-row">
+              {onRequestSettleDebt && (
+                <button
+                  type="button"
+                  onClick={() => onRequestSettleDebt(transaction)}
+                  className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 text-xs font-bold text-white hover:bg-amber-700 whitespace-nowrap"
+                >
+                  <CalendarClock className="h-4 w-4 shrink-0" />
+                  <span>Lunasi ({formatRupiah(remainingDebt)})</span>
+                </button>
+              )}
+              {waDebtUrl ? (
+                <a
+                  href={waDebtUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-bold text-white hover:bg-emerald-800 whitespace-nowrap shrink-0"
+                >
+                  <MessageCircle className="h-4 w-4 shrink-0" />
+                  <span>Tagih WA</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const text = buildDebtReminderText(transaction, settings.storeName);
+                    try {
+                      await navigator.clipboard?.writeText(text);
+                      setFeedback('Pesan pengingat hutang disalin untuk WhatsApp.');
+                    } catch {
+                      setFeedback('Gagal menyalin pesan tagihan.');
+                    }
+                  }}
+                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+                >
+                  <MessageCircle className="h-4 w-4 shrink-0" />
+                  <span>Salin Tagih WA</span>
+                </button>
+              )}
+            </div>
+          )}
+          {isAdmin && hasReturnableItems && onRequestPartialReturn && (
+            <button
+              type="button"
+              onClick={() => onRequestPartialReturn(transaction)}
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 text-xs font-bold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+            >
+              <RotateCcw className="h-4 w-4 text-amber-700" />
+              <span>Retur Sebagian Item</span>
+            </button>
+          )}
           {transaction.status !== 'void' &&
             transaction.requiresCall &&
             onCallOrderReady && (
@@ -544,7 +634,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                       : `Memanggil pesanan ${transaction.receiptNumber} via suara.`
                   );
                 }}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-4 text-xs font-bold text-teal-800 hover:bg-teal-100"
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-4 text-xs font-bold text-teal-800 hover:bg-teal-100 whitespace-nowrap"
               >
                 <BellRing className="h-4 w-4 text-teal-700" />
                 <span>

@@ -468,6 +468,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
             />
           </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Pajak / PB1 Otomatis (%, Opsional)
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={50}
+              step={0.5}
+              value={form.taxRatePercent}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  taxRatePercent: Math.max(0, Math.min(50, Number(e.target.value) || 0)),
+                })
+              }
+              placeholder="0 (nonaktif)"
+              className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 font-mono text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Biaya Layanan / Service (%, Opsional)
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={30}
+              step={0.5}
+              value={form.serviceChargePercent}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  serviceChargePercent: Math.max(
+                    0,
+                    Math.min(30, Number(e.target.value) || 0)
+                  ),
+                })
+              }
+              placeholder="0 (nonaktif)"
+              className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 font-mono text-sm text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none"
+            />
+          </div>
         </div>
 
         <div className="border-t border-slate-200/60 pt-5 space-y-4">

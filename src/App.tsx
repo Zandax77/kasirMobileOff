@@ -11,9 +11,12 @@ import {
 import type {
   AppTab,
   CartItem,
+  CashierShift,
   Category,
   DailyReportData,
+  HeldOrder,
   PaymentMethod,
+  PeriodReportData,
   Product,
   StoreSettings,
   Transaction,
@@ -22,30 +25,43 @@ import type {
 } from './types/pos';
 import {
   adjustProductStock,
+  bulkImportProductsCsv,
+  closeCashierShift,
   createCategory,
+  createOperationalExpense,
   createOwnerWithdrawal,
+  createPartialReturn,
+  createStockPurchase,
   createTransaction,
   deleteCategory,
+  deleteHeldOrder,
   deleteProduct,
   findProductByBarcode,
   findTransactionByReceiptNumber,
+  getActiveShift,
   getCategories,
   getDailyReport,
+  getHeldOrders,
+  getPeriodReport,
   getProducts,
   getStoreSettings,
   getUnpaidTransactions,
   hasAdminAccount,
   hasCashierAccount,
   markTransactionOrderReady,
+  openCashierShift,
+  saveHeldOrder,
   saveProduct,
   saveStoreSettings,
   settleDeferredTransaction,
   updateCategory,
   updateProductRequiresPreparation,
+  voidOperationalExpense,
   voidOwnerWithdrawal,
   voidTransaction,
 } from './db/sqlite';
 import {
+  addDaysToDateString,
   formatRupiah,
   getLocalDateString,
   playCustomOrderCall,
@@ -55,6 +71,7 @@ import {
   playOwnerWithdrawalSound,
   playScanBeep,
   playTransactionCompleteSound,
+  type ParsedCsvProductRow,
 } from './utils/format';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -70,6 +87,10 @@ import { OwnerWithdrawalModal } from './components/OwnerWithdrawalModal';
 import { ProductFormModal } from './components/ProductFormModal';
 import { LandingPage } from './components/LandingPage';
 import { AuthGateModal } from './components/AuthGateModal';
+import { ShiftExpenseModal } from './components/ShiftExpenseModal';
+import { StockPurchaseModal } from './components/StockPurchaseModal';
+import { ProductCsvModal } from './components/ProductCsvModal';
+import { PartialReturnModal } from './components/PartialReturnModal';
 
 const DEFAULT_SETTINGS: StoreSettings = {
   storeName: 'Kedai Nusantara UMKM',
@@ -88,6 +109,8 @@ const DEFAULT_SETTINGS: StoreSettings = {
   requireCashierBiometricOnCheckout: true,
   appLogoData: '',
   landingHeroImageData: '',
+  taxRatePercent: 0,
+  serviceChargePercent: 0,
 };
 
 export default function App() {
@@ -113,6 +136,13 @@ export default function App() {
   const [dailyReport, setDailyReport] = useState<DailyReportData | null>(null);
   const [todayTransactions, setTodayTransactions] = useState<Transaction[]>([]);
   const [unpaidTransactions, setUnpaidTransactions] = useState<Transaction[]>([]);
+  const [activeShift, setActiveShift] = useState<CashierShift | null>(null);
+  const [heldOrders, setHeldOrders] = useState<HeldOrder[]>([]);
+  const [periodStart, setPeriodStart] = useState<string>(() =>
+    addDaysToDateString(getLocalDateString(), -6)
+  );
+  const [periodEnd, setPeriodEnd] = useState<string>(() => getLocalDateString());
+  const [periodReport, setPeriodReport] = useState<PeriodReportData | null>(null);
 
   const [cart, setCart] = useState<CartItem[]>([]);
   const [toast, setToast] = useState<{
@@ -129,6 +159,13 @@ export default function App() {
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [receiptTx, setReceiptTx] = useState<Transaction | null>(null);
   const [settleDebtTx, setSettleDebtTx] = useState<Transaction | null>(null);
+  const [partialReturnTx, setPartialReturnTx] = useState<Transaction | null>(null);
+  const [shiftModal, setShiftModal] = useState<{
+    open: boolean;
+    tab: 'shift' | 'expense';
+  }>({ open: false, tab: 'shift' });
+  const [stockPurchaseOpen, setStockPurchaseOpen] = useState(false);
+  const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [ownerWithdrawalModal, setOwnerWithdrawalModal] = useState<{
     open: boolean;
     initialItems: CartItem[];
@@ -157,17 +194,29 @@ export default function App() {
     async (dateOverride?: string) => {
       const todayStr = getLocalDateString();
       const targetDate = dateOverride || reportDate;
-      const [cats, prods, storeCfg, rep, todayRep, unpaidList, adminExists, cashierExists] =
-        await Promise.all([
-          getCategories(),
-          getProducts(),
-          getStoreSettings(),
-          getDailyReport(targetDate),
-          targetDate === todayStr ? Promise.resolve(null) : getDailyReport(todayStr),
-          getUnpaidTransactions(),
-          hasAdminAccount(),
-          hasCashierAccount(),
-        ]);
+      const [
+        cats,
+        prods,
+        storeCfg,
+        rep,
+        todayRep,
+        unpaidList,
+        adminExists,
+        cashierExists,
+        shift,
+        holds,
+      ] = await Promise.all([
+        getCategories(),
+        getProducts(),
+        getStoreSettings(),
+        getDailyReport(targetDate),
+        targetDate === todayStr ? Promise.resolve(null) : getDailyReport(todayStr),
+        getUnpaidTransactions(),
+        hasAdminAccount(),
+        hasCashierAccount(),
+        getActiveShift(),
+        getHeldOrders(),
+      ]);
       setCategories(cats);
       setProducts(prods);
       setSettings(storeCfg);
@@ -176,6 +225,8 @@ export default function App() {
       setUnpaidTransactions(unpaidList);
       setHasAdmin(adminExists);
       setHasCashier(cashierExists);
+      setActiveShift(shift);
+      setHeldOrders(holds);
       return { adminExists, cashierExists };
     },
     [reportDate]
@@ -238,6 +289,71 @@ export default function App() {
     );
   }, []);
 
+  const handleUpdateItemDiscount = useCallback(
+    (productId: string, discount: number) => {
+      const safe = Math.max(0, Math.round(discount));
+      setCart((prev) =>
+        prev.map((item) =>
+          item.product.id === productId ? { ...item, itemDiscount: safe } : item
+        )
+      );
+    },
+    []
+  );
+
+  const handleHoldCart = async (label: string, note: string) => {
+    if (cart.length === 0) return;
+    const saved = await saveHeldOrder({
+      label,
+      note,
+      cashierName: currentUser?.displayName || settings.cashierName,
+      items: cart,
+    });
+    setCart([]);
+    await loadAllData();
+    showToast(`Pesanan "${saved.label}" ditahan ke antrean.`);
+  };
+
+  const handleResumeHeldOrder = async (order: HeldOrder) => {
+    const productById = new Map(products.map((p) => [p.id, p]));
+    setCart((prev) => {
+      const next = [...prev];
+      for (const heldItem of order.items) {
+        const freshProd = productById.get(heldItem.product.id) || heldItem.product;
+        if (freshProd.stock <= 0) continue;
+        const existingIdx = next.findIndex((i) => i.product.id === freshProd.id);
+        if (existingIdx >= 0) {
+          const mergedQty = Math.min(
+            freshProd.stock,
+            next[existingIdx].qty + heldItem.qty
+          );
+          next[existingIdx] = {
+            ...next[existingIdx],
+            product: freshProd,
+            qty: mergedQty,
+            itemDiscount: heldItem.itemDiscount || next[existingIdx].itemDiscount || 0,
+          };
+        } else {
+          next.push({
+            product: freshProd,
+            qty: Math.min(freshProd.stock, heldItem.qty),
+            itemDiscount: heldItem.itemDiscount || 0,
+          });
+        }
+      }
+      return next;
+    });
+    await deleteHeldOrder(order.id);
+    await loadAllData();
+    showToast(`Pesanan "${order.label}" dikembalikan ke keranjang.`);
+  };
+
+  const handleDeleteHeldOrder = async (orderId: string) => {
+    await deleteHeldOrder(orderId);
+    await loadAllData();
+    showToast('Antrean pesanan tertahan dihapus.');
+  };
+
   const handleBarcodeScannedInCashier = useCallback(
     async (code: string) => {
       const cleanCode = code.trim();
@@ -277,6 +393,7 @@ export default function App() {
     paidAmount: number;
     discount: number;
     customerName: string;
+    customerPhone: string;
     note: string;
     dueDate: string;
     requiresCall: boolean;
@@ -288,6 +405,11 @@ export default function App() {
       paymentMethod: params.paymentMethod,
       paidAmount: params.paidAmount,
       customerName: params.customerName,
+      customerPhone: params.customerPhone,
+      cashierId: currentUser?.id || '',
+      cashierName: currentUser?.displayName || settings.cashierName,
+      taxRatePercent: settings.taxRatePercent,
+      serviceChargePercent: settings.serviceChargePercent,
       note: params.note,
       dueDate: params.dueDate,
       requiresCall: params.requiresCall,
@@ -458,6 +580,9 @@ export default function App() {
     price: number;
     costPrice: number;
     stock: number;
+    minStock?: number;
+    wholesaleMinQty?: number;
+    wholesalePrice?: number;
     barcode: string;
     unit: string;
     imageData: string;
@@ -472,6 +597,112 @@ export default function App() {
     showToast(
       data.id ? 'Data produk diperbarui.' : 'Produk baru berhasil ditambahkan.'
     );
+  };
+
+  const handleOpenShift = async (openingCash: number, notes: string) => {
+    await openCashierShift({
+      cashierId: currentUser?.id || '',
+      cashierName: currentUser?.displayName || settings.cashierName,
+      openingCash,
+      notes,
+    });
+    await loadAllData();
+    showToast(`Shift kasir dibuka dengan modal ${formatRupiah(openingCash)}.`);
+  };
+
+  const handleCloseShift = async (
+    shiftId: string,
+    closingCash: number,
+    notes: string
+  ) => {
+    const closed = await closeCashierShift({ shiftId, closingCash, notes });
+    await loadAllData();
+    showToast(
+      `Shift ditutup (${formatRupiah(closed.closingCash)}, selisih ${
+        closed.cashDifference >= 0 ? '+' : ''
+      }${formatRupiah(closed.cashDifference)}).`
+    );
+  };
+
+  const handleCreateExpense = async (params: {
+    category: string;
+    description: string;
+    amount: number;
+    paidFromDrawer: boolean;
+  }) => {
+    const exp = await createOperationalExpense({
+      ...params,
+      recordedBy: currentUser?.displayName || settings.cashierName,
+    });
+    await loadAllData();
+    showToast(`Pengeluaran ${exp.expenseNumber} (${formatRupiah(exp.amount)}) dicatat.`);
+  };
+
+  const handleVoidExpense = async (expenseId: string) => {
+    if (!isAdmin) return;
+    await voidOperationalExpense(expenseId);
+    await loadAllData();
+    showToast('Catatan pengeluaran dibatalkan.');
+  };
+
+  const handleConfirmStockPurchase = async (params: {
+    supplierName: string;
+    note: string;
+    recordAsExpense: boolean;
+    items: Array<{
+      productId: string;
+      productName: string;
+      unit: string;
+      qty: number;
+      unitCost: number;
+    }>;
+  }) => {
+    if (!isAdmin) return;
+    const po = await createStockPurchase({
+      ...params,
+      recordedBy: currentUser?.displayName || settings.cashierName,
+    });
+    await loadAllData();
+    showToast(
+      `Kulakan ${po.purchaseNumber} (+${po.totalItems} unit dari ${po.supplierName}) berhasil dicatat.`
+    );
+  };
+
+  const handleImportCsv = async (rows: ParsedCsvProductRow[]) => {
+    if (!isAdmin) throw new Error('Hanya akun Admin yang dapat mengimpor CSV.');
+    const res = await bulkImportProductsCsv(rows);
+    await loadAllData();
+    showToast(
+      `Impor CSV selesai: ${res.createdCount} produk baru, ${res.updatedCount} diperbarui.`
+    );
+    return res;
+  };
+
+  const handleConfirmPartialReturn = async (params: {
+    transactionId: string;
+    items: Array<{ transactionItemId: string; qty: number }>;
+    reason: string;
+    refundMethod: 'tunai' | 'potong_piutang';
+    recordedBy: string;
+  }) => {
+    if (!isAdmin) return;
+    const res = await createPartialReturn(params);
+    setReceiptTx((prev) =>
+      prev && prev.id === res.updatedTransaction.id ? res.updatedTransaction : prev
+    );
+    await loadAllData();
+    showToast(
+      `Retur ${res.returnRecord.returnNumber} (${formatRupiah(
+        res.returnRecord.totalRefund
+      )}) berhasil diproses & stok dikembalikan.`
+    );
+  };
+
+  const handleLoadPeriodReport = async (startDate: string, endDate: string) => {
+    setPeriodStart(startDate);
+    setPeriodEnd(endDate);
+    const rep = await getPeriodReport(startDate, endDate);
+    setPeriodReport(rep);
   };
 
   const handleDeleteProduct = async (productId: string) => {
@@ -538,6 +769,11 @@ export default function App() {
     setCart([]);
     setCheckoutOpen(false);
     setReceiptTx(null);
+    setPartialReturnTx(null);
+    setShiftModal({ open: false, tab: 'shift' });
+    setStockPurchaseOpen(false);
+    setCsvModalOpen(false);
+    setPeriodReport(null);
     setProductModal({ open: false, editing: null });
     setScannerState({ open: false, mode: 'cashier' });
     setActiveTab('kasir');
@@ -741,14 +977,21 @@ export default function App() {
             categories={categories}
             cart={cart}
             todayTransactions={todayTransactions}
+            activeShift={activeShift}
+            heldOrders={heldOrders}
             onAddToCart={handleAddToCart}
             onUpdateQty={handleUpdateCartQty}
+            onUpdateItemDiscount={handleUpdateItemDiscount}
             onClearCart={() => setCart([])}
             onOpenScanner={() =>
               setScannerState({ open: true, mode: 'cashier' })
             }
             onBarcodeScanned={handleBarcodeScannedInCashier}
             onOpenCheckout={() => setCheckoutOpen(true)}
+            onOpenShiftModal={(tab = 'shift') => setShiftModal({ open: true, tab })}
+            onHoldCart={handleHoldCart}
+            onResumeHeldOrder={handleResumeHeldOrder}
+            onDeleteHeldOrder={handleDeleteHeldOrder}
             onCallOrderReady={handleCallOrderReady}
             onCallCustomName={handleCallCustomName}
             onOpenOwnerWithdrawal={(fromCart) =>
@@ -777,6 +1020,8 @@ export default function App() {
             onCreateCategory={handleCreateCategory}
             onUpdateCategory={handleUpdateCategory}
             onDeleteCategory={handleDeleteCategory}
+            onOpenStockPurchase={() => setStockPurchaseOpen(true)}
+            onOpenCsvModal={() => setCsvModalOpen(true)}
             onOpenOwnerWithdrawal={(initialProduct) =>
               setOwnerWithdrawalModal({
                 open: true,
@@ -817,7 +1062,12 @@ export default function App() {
             unpaidTransactions={unpaidTransactions}
             selectedDate={reportDate}
             isAdmin={isAdmin}
+            storeName={settings.storeName}
+            periodStartDate={periodStart}
+            periodEndDate={periodEnd}
+            periodReport={periodReport}
             onChangeDate={handleChangeReportDate}
+            onLoadPeriodReport={handleLoadPeriodReport}
             onOpenReceipt={(tx) => setReceiptTx(tx)}
             onLookupReceipt={handleLookupReceipt}
             onOpenReceiptScanner={() =>
@@ -829,7 +1079,10 @@ export default function App() {
             }
             onCallOrderReady={handleCallOrderReady}
             onRequestSettleDebt={(tx) => setSettleDebtTx(tx)}
+            onRequestPartialReturn={(tx) => setPartialReturnTx(tx)}
             onVoidTransaction={handleVoidTransaction}
+            onOpenShiftModal={(tab = 'shift') => setShiftModal({ open: true, tab })}
+            onVoidExpense={handleVoidExpense}
             onOpenOwnerWithdrawal={() =>
               setOwnerWithdrawalModal({
                 open: true,
@@ -856,6 +1109,8 @@ export default function App() {
               setCart([]);
               setReceiptTx(null);
               setSettleDebtTx(null);
+              setPartialReturnTx(null);
+              setPeriodReport(null);
               const { adminExists } = await loadAllData();
               if (!adminExists) {
                 setCurrentUser(null);
@@ -970,9 +1225,11 @@ export default function App() {
       <ReceiptModal
         transaction={receiptTx}
         settings={effectiveSettings}
+        isAdmin={isAdmin}
         onSaveSettings={handleSaveSettings}
         onCallOrderReady={handleCallOrderReady}
         onRequestSettleDebt={(tx) => setSettleDebtTx(tx)}
+        onRequestPartialReturn={(tx) => setPartialReturnTx(tx)}
         onClose={() => setReceiptTx(null)}
       />
 
@@ -981,6 +1238,45 @@ export default function App() {
         onClose={() => setSettleDebtTx(null)}
         onConfirmSettle={handleConfirmSettleDebt}
       />
+
+      <PartialReturnModal
+        transaction={partialReturnTx}
+        recordedBy={currentUser?.displayName || settings.cashierName}
+        onClose={() => setPartialReturnTx(null)}
+        onConfirmReturn={handleConfirmPartialReturn}
+      />
+
+      <ShiftExpenseModal
+        isOpen={shiftModal.open}
+        initialTab={shiftModal.tab}
+        currentUser={currentUser}
+        activeShift={activeShift}
+        todayExpenses={dailyReport?.expenses || []}
+        isAdmin={isAdmin}
+        onClose={() => setShiftModal({ open: false, tab: 'shift' })}
+        onOpenShift={handleOpenShift}
+        onCloseShift={handleCloseShift}
+        onCreateExpense={handleCreateExpense}
+        onVoidExpense={handleVoidExpense}
+      />
+
+      {isAdmin && (
+        <>
+          <StockPurchaseModal
+            isOpen={stockPurchaseOpen}
+            products={products}
+            currentUserName={currentUser?.displayName || settings.cashierName}
+            onClose={() => setStockPurchaseOpen(false)}
+            onConfirmPurchase={handleConfirmStockPurchase}
+          />
+          <ProductCsvModal
+            isOpen={csvModalOpen}
+            products={products}
+            onClose={() => setCsvModalOpen(false)}
+            onImportCsv={handleImportCsv}
+          />
+        </>
+      )}
 
       <OwnerWithdrawalModal
         isOpen={ownerWithdrawalModal.open}
@@ -1019,6 +1315,9 @@ export default function App() {
                   price: 0,
                   costPrice: 0,
                   stock: 20,
+                  minStock: 5,
+                  wholesaleMinQty: 0,
+                  wholesalePrice: 0,
                   barcode: productModal.prefillBarcode,
                   unit: 'pcs',
                   imageData: '',

@@ -1,6 +1,9 @@
 import type {
+  CartItem,
+  OperationalExpense,
   OwnerWithdrawal,
   PaymentMethod,
+  Product,
   StoreSettings,
   Transaction,
 } from '../types/pos';
@@ -9,6 +12,83 @@ import {
   encodeCode128B,
   sanitizeCode128BValue,
 } from './barcode';
+
+export function getEffectiveCartItemPricing(item: CartItem): {
+  unitPrice: number;
+  isWholesale: boolean;
+  lineGross: number;
+  lineDiscount: number;
+  lineNet: number;
+} {
+  const hasWholesale =
+    item.product.wholesaleMinQty > 1 &&
+    item.product.wholesalePrice > 0 &&
+    item.qty >= item.product.wholesaleMinQty;
+  const unitPrice = hasWholesale
+    ? item.product.wholesalePrice
+    : item.product.price;
+  const lineGross = Math.max(0, Math.round(unitPrice * item.qty));
+  const rawDisc = Math.max(0, Math.round(item.itemDiscount || 0));
+  const lineDiscount = Math.min(lineGross, rawDisc);
+  const lineNet = Math.max(0, lineGross - lineDiscount);
+  return {
+    unitPrice,
+    isWholesale: hasWholesale,
+    lineGross,
+    lineDiscount,
+    lineNet,
+  };
+}
+
+export function calculateCartTotals(
+  items: CartItem[],
+  orderDiscountInput = 0,
+  taxRatePercent = 0,
+  serviceChargePercent = 0
+): {
+  grossSubtotal: number;
+  itemDiscountTotal: number;
+  subtotal: number;
+  orderDiscount: number;
+  afterDiscount: number;
+  serviceChargeAmount: number;
+  taxAmount: number;
+  total: number;
+} {
+  let grossSubtotal = 0;
+  let itemDiscountTotal = 0;
+  for (const it of items) {
+    const p = getEffectiveCartItemPricing(it);
+    grossSubtotal += p.lineGross;
+    itemDiscountTotal += p.lineDiscount;
+  }
+  const subtotal = Math.max(0, grossSubtotal - itemDiscountTotal);
+  const orderDiscount = Math.min(
+    subtotal,
+    Math.max(0, Math.round(orderDiscountInput || 0))
+  );
+  const afterDiscount = Math.max(0, subtotal - orderDiscount);
+  const svcPct = Math.max(0, Number(serviceChargePercent) || 0);
+  const taxPct = Math.max(0, Number(taxRatePercent) || 0);
+  const serviceChargeAmount =
+    svcPct > 0 ? Math.round((afterDiscount * svcPct) / 100) : 0;
+  const taxAmount =
+    taxPct > 0
+      ? Math.round(((afterDiscount + serviceChargeAmount) * taxPct) / 100)
+      : 0;
+  const total = Math.max(0, afterDiscount + serviceChargeAmount + taxAmount);
+
+  return {
+    grossSubtotal,
+    itemDiscountTotal,
+    subtotal,
+    orderDiscount,
+    afterDiscount,
+    serviceChargeAmount,
+    taxAmount,
+    total,
+  };
+}
 
 export function formatRupiah(amount: number): string {
   const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
@@ -682,6 +762,83 @@ export function exportDailyReportCsv(
   URL.revokeObjectURL(url);
 }
 
+export function exportPeriodReportCsv(
+  startDate: string,
+  endDate: string,
+  transactions: Transaction[]
+): void {
+  const headers = [
+    'No Struk',
+    'Tanggal',
+    'Waktu',
+    'Kasir',
+    'Status',
+    'Status Pembayaran',
+    'Jatuh Tempo',
+    'Pelanggan',
+    'No WA Pelanggan',
+    'Metode Pembayaran',
+    'Subtotal',
+    'Diskon',
+    'Layanan',
+    'Pajak',
+    'Retur',
+    'Total Bersih',
+    'Sudah Dibayar',
+    'Sisa Tagihan',
+    'Item',
+  ];
+
+  const rows = transactions.map((tx) => {
+    const itemsSummary = tx.items
+      .map(
+        (item) =>
+          `${item.productName} x${item.qty}${
+            item.returnedQty > 0 ? ` (retur ${item.returnedQty})` : ''
+          }`
+      )
+      .join('; ');
+    const remaining =
+      tx.status === 'completed' && tx.paymentStatus === 'unpaid'
+        ? Math.max(0, tx.total - tx.paidAmount)
+        : 0;
+    return [
+      tx.receiptNumber,
+      tx.localDate,
+      formatTimeOnlyID(tx.createdAt),
+      tx.cashierName || '-',
+      tx.status === 'completed' ? 'Selesai' : 'Dibatalkan',
+      tx.paymentStatus === 'unpaid' ? 'Terhutang' : 'Lunas',
+      tx.dueDate || '-',
+      tx.customerName || 'Umum',
+      tx.customerPhone || '-',
+      getPaymentMethodLabel(tx.paymentMethod),
+      String(tx.subtotal),
+      String(tx.discount),
+      String(tx.serviceChargeAmount),
+      String(tx.taxAmount),
+      String(tx.returnedAmount),
+      String(tx.total),
+      String(tx.paidAmount),
+      String(remaining),
+      itemsSummary,
+    ]
+      .map((cell) => `"${cell.replace(/"/g, '""')}"`)
+      .join(',');
+  });
+
+  const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `Laporan-Periode-${startDate}-sd-${endDate}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
 export function exportOwnerWithdrawalsCsv(
   date: string,
   withdrawals: OwnerWithdrawal[]
@@ -731,6 +888,256 @@ export function exportOwnerWithdrawalsCsv(
   URL.revokeObjectURL(url);
 }
 
+export function exportOperationalExpensesCsv(
+  label: string,
+  expenses: OperationalExpense[]
+): void {
+  const headers = [
+    'No Pengeluaran',
+    'Tanggal',
+    'Waktu',
+    'Kategori',
+    'Keterangan',
+    'Sumber Dana',
+    'Nominal',
+    'Dicatat Oleh',
+    'Status',
+  ];
+
+  const rows = expenses.map((ex) =>
+    [
+      ex.expenseNumber,
+      ex.localDate,
+      formatTimeOnlyID(ex.createdAt),
+      ex.category,
+      ex.description,
+      ex.paidFromDrawer ? 'Kasir / Laci Tunai' : 'Kas Non-Laci / Pemilik',
+      String(ex.amount),
+      ex.recordedBy || '-',
+      ex.status === 'completed' ? 'Tercatat' : 'Dibatalkan',
+    ]
+      .map((cell) => `"${cell.replace(/"/g, '""')}"`)
+      .join(',')
+  );
+
+  const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `Pengeluaran-Toko-${label}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export function exportProductsCsv(products: Product[]): void {
+  const headers = [
+    'Nama Produk',
+    'Kategori',
+    'Harga Jual',
+    'Harga Modal',
+    'Stok',
+    'Stok Minimum',
+    'Satuan',
+    'Barcode',
+    'Harus Diproses (1=Ya,0=Tidak)',
+    'Min Qty Grosir',
+    'Harga Grosir',
+  ];
+
+  const rows = products.map((p) =>
+    [
+      p.name,
+      p.categoryName || 'Umum',
+      String(p.price),
+      String(p.costPrice),
+      String(p.stock),
+      String(p.minStock ?? 5),
+      p.unit || 'pcs',
+      p.barcode || '',
+      p.requiresPreparation ? '1' : '0',
+      String(p.wholesaleMinQty || 0),
+      String(p.wholesalePrice || 0),
+    ]
+      .map((cell) => `"${String(cell).replace(/"/g, '""')}"`)
+      .join(',')
+  );
+
+  const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `Katalog-Produk-LokaKasir-${getLocalDateString()}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export function downloadProductCsvTemplate(): void {
+  const sample = [
+    'Nama Produk,Kategori,Harga Jual,Harga Modal,Stok,Stok Minimum,Satuan,Barcode,Harus Diproses (1=Ya,0=Tidak),Min Qty Grosir,Harga Grosir',
+    '"Kopi Tubruk Gula Aren","Minuman",12000,5000,40,5,"gelas","",1,0,0',
+    '"Teh Kotak 250ml","Produk Kemasan",5000,3400,50,10,"kotak","8991002101122",0,12,4500',
+  ].join('\n');
+  const csvContent = '\uFEFF' + sample;
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'Template-Impor-Produk-LokaKasir.csv';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export interface ParsedCsvProductRow {
+  name: string;
+  categoryName: string;
+  price: number;
+  costPrice: number;
+  stock: number;
+  minStock: number;
+  unit: string;
+  barcode: string;
+  requiresPreparation: boolean;
+  wholesaleMinQty: number;
+  wholesalePrice: number;
+}
+
+export function parseProductsCsv(rawText: string): ParsedCsvProductRow[] {
+  const cleanText = rawText.replace(/^\uFEFF/, '').trim();
+  if (!cleanText) return [];
+
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < cleanText.length; i++) {
+    const ch = cleanText[i];
+    const next = cleanText[i + 1];
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        field += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',' || ch === ';') {
+      // Auto-handle comma or semicolon Excel CSV exports cleanly
+      row.push(field.trim());
+      field = '';
+    } else if (ch === '\r' && next === '\n') {
+      row.push(field.trim());
+      rows.push(row);
+      row = [];
+      field = '';
+      i++;
+    } else if (ch === '\n' || ch === '\r') {
+      row.push(field.trim());
+      rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field.trim());
+    rows.push(row);
+  }
+
+  const nonEmptyRows = rows.filter((r) => r.some((cell) => cell.trim() !== ''));
+  if (nonEmptyRows.length === 0) return [];
+
+  const firstRowLower = nonEmptyRows[0].map((c) => c.toLowerCase());
+  const looksLikeHeader =
+    firstRowLower.some((c) => c.includes('nama')) ||
+    firstRowLower.some((c) => c.includes('harga'));
+  const dataRows = looksLikeHeader ? nonEmptyRows.slice(1) : nonEmptyRows;
+
+  const parseNum = (val: string | undefined, fallback = 0): number => {
+    if (!val) return fallback;
+    const digits = val.replace(/[^\d]/g, '');
+    return digits ? Number(digits) : fallback;
+  };
+
+  const parsed: ParsedCsvProductRow[] = [];
+  for (const cols of dataRows) {
+    const name = (cols[0] || '').trim();
+    const price = parseNum(cols[2], 0);
+    if (!name || price <= 0) continue;
+
+    const prepRaw = (cols[8] || '').trim().toLowerCase();
+    const requiresPreparation =
+      prepRaw === '0' || prepRaw === 'tidak' || prepRaw === 'false' || prepRaw === 'no'
+        ? false
+        : true;
+
+    parsed.push({
+      name,
+      categoryName: (cols[1] || 'Umum').trim() || 'Umum',
+      price,
+      costPrice: parseNum(cols[3], 0),
+      stock: parseNum(cols[4], 0),
+      minStock: Math.max(0, parseNum(cols[5], 5)),
+      unit: (cols[6] || 'pcs').trim() || 'pcs',
+      barcode: (cols[7] || '').trim(),
+      requiresPreparation,
+      wholesaleMinQty: parseNum(cols[9], 0),
+      wholesalePrice: parseNum(cols[10], 0),
+    });
+  }
+  return parsed;
+}
+
+export function normalizeWhatsAppPhone(rawPhone: string): string {
+  const digits = rawPhone.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+  if (digits.startsWith('8')) return `62${digits}`;
+  return digits;
+}
+
+export function buildDebtReminderText(
+  tx: Transaction,
+  storeName: string
+): string {
+  const remaining = Math.max(0, tx.total - tx.paidAmount);
+  const lines = [
+    `Halo ${tx.customerName || 'Pelanggan'},`,
+    `Mengingatkan tagihan belanja di *${storeName || 'Toko Kami'}*:`,
+    `• No. Struk : ${tx.receiptNumber}`,
+    `• Tanggal   : ${formatShortDateID(tx.localDate)}`,
+    `• Total     : ${formatPlainRupiah(tx.total)}`,
+    tx.paidAmount > 0 ? `• Sudah DP  : ${formatPlainRupiah(tx.paidAmount)}` : '',
+    `• Sisa Tagihan: *${formatPlainRupiah(remaining)}*`,
+    tx.dueDate ? `• Jatuh Tempo: ${formatShortDateID(tx.dueDate)}` : '',
+    '',
+    'Terima kasih atas perhatiannya.',
+  ].filter(Boolean);
+  return lines.join('\n');
+}
+
+export function buildWhatsAppDebtReminderUrl(
+  tx: Transaction,
+  storeName: string
+): string | null {
+  const normalized = normalizeWhatsAppPhone(tx.customerPhone || '');
+  if (!normalized || normalized.length < 9) return null;
+  const text = encodeURIComponent(buildDebtReminderText(tx, storeName));
+  return `https://wa.me/${normalized}?text=${text}`;
+}
+
 export function formatPlainRupiah(amount: number): string {
   const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
   return `Rp ${safe.toLocaleString('id-ID')}`;
@@ -762,7 +1169,7 @@ export function buildReceiptPlainText(
   lines.push('--------------------------------');
   lines.push(`No. Struk : ${tx.receiptNumber}`);
   lines.push(`Waktu     : ${formatDateTimeID(tx.createdAt)}`);
-  lines.push(`Kasir     : ${settings.cashierName || 'Kasir'}`);
+  lines.push(`Kasir     : ${tx.cashierName || settings.cashierName || 'Kasir'}`);
   if (tx.customerName) lines.push(`Pelanggan : ${tx.customerName}`);
   if (tx.status === 'void') lines.push('Status    : DIBATALKAN');
   if (isUnpaid) {
@@ -775,15 +1182,30 @@ export function buildReceiptPlainText(
   }
   lines.push('--------------------------------');
   for (const item of tx.items) {
-    lines.push(`${item.productName}`);
+    lines.push(`${item.productName}${item.isWholesale ? ' [Grosir]' : ''}`);
     lines.push(
       `  ${item.qty} x ${formatPlainRupiah(item.price)} = ${formatPlainRupiah(item.subtotal)}`
     );
+    if (item.itemDiscount > 0) {
+      lines.push(`  Diskon item: -${formatPlainRupiah(item.itemDiscount)}`);
+    }
+    if (item.returnedQty > 0) {
+      lines.push(`  Retur: ${item.returnedQty} item`);
+    }
   }
   lines.push('--------------------------------');
   lines.push(`Subtotal : ${formatPlainRupiah(tx.subtotal)}`);
   if (tx.discount > 0) {
     lines.push(`Diskon   : -${formatPlainRupiah(tx.discount)}`);
+  }
+  if (tx.serviceChargeAmount > 0) {
+    lines.push(`Layanan  : ${formatPlainRupiah(tx.serviceChargeAmount)}`);
+  }
+  if (tx.taxAmount > 0) {
+    lines.push(`Pajak    : ${formatPlainRupiah(tx.taxAmount)}`);
+  }
+  if (tx.returnedAmount > 0) {
+    lines.push(`Retur    : -${formatPlainRupiah(tx.returnedAmount)}`);
   }
   lines.push(`TOTAL    : ${formatPlainRupiah(tx.total)}`);
   if (tx.paymentMethod === 'hutang' || isUnpaid) {
@@ -828,11 +1250,13 @@ export function buildReceiptPrintHtml(
     .map(
       (item) => `
       <div style="margin-bottom:6px;">
-        <div style="font-weight:700;">${escapeHtml(item.productName)}</div>
+        <div style="font-weight:700;">${escapeHtml(item.productName)}${item.isWholesale ? ' <span style="font-weight:400;font-size:10px;">(Grosir)</span>' : ''}</div>
         <div style="display:flex;justify-content:space-between;color:#334155;">
           <span>${item.qty} x ${escapeHtml(formatPlainRupiah(item.price))}</span>
           <span style="font-weight:600;color:#0f172a;">${escapeHtml(formatPlainRupiah(item.subtotal))}</span>
         </div>
+        ${item.itemDiscount > 0 ? `<div style="font-size:10px;color:#be123c;">Diskon item: -${escapeHtml(formatPlainRupiah(item.itemDiscount))}</div>` : ''}
+        ${item.returnedQty > 0 ? `<div style="font-size:10px;color:#b45309;">Retur: ${item.returnedQty} item</div>` : ''}
       </div>`
     )
     .join('');
@@ -864,7 +1288,7 @@ export function buildReceiptPrintHtml(
   <div class="dash"></div>
   <div class="row"><span>No. Struk</span><span><b>${escapeHtml(tx.receiptNumber)}</b></span></div>
   <div class="row"><span>Waktu</span><span>${escapeHtml(formatDateTimeID(tx.createdAt))}</span></div>
-  <div class="row"><span>Kasir</span><span>${escapeHtml(settings.cashierName || 'Kasir')}</span></div>
+  <div class="row"><span>Kasir</span><span>${escapeHtml(tx.cashierName || settings.cashierName || 'Kasir')}</span></div>
   ${tx.customerName ? `<div class="row"><span>Pelanggan</span><span>${escapeHtml(tx.customerName)}</span></div>` : ''}
   ${isUnpaid ? `<div class="debt-box"><div><b>STATUS: TERHUTANG (DITUNDA)</b></div>${tx.dueDate ? `<div>Jatuh Tempo: <b>${escapeHtml(formatShortDateID(tx.dueDate))}</b></div>` : ''}</div>` : tx.paymentMethod === 'hutang' ? `<div class="row"><span>Status Bayar</span><span><b>LUNAS</b></span></div>` : ''}
   <div class="dash"></div>
@@ -872,6 +1296,9 @@ export function buildReceiptPrintHtml(
   <div class="dash"></div>
   <div class="row"><span>Subtotal</span><span>${escapeHtml(formatPlainRupiah(tx.subtotal))}</span></div>
   ${tx.discount > 0 ? `<div class="row"><span>Diskon</span><span>-${escapeHtml(formatPlainRupiah(tx.discount))}</span></div>` : ''}
+  ${tx.serviceChargeAmount > 0 ? `<div class="row"><span>Layanan</span><span>${escapeHtml(formatPlainRupiah(tx.serviceChargeAmount))}</span></div>` : ''}
+  ${tx.taxAmount > 0 ? `<div class="row"><span>Pajak</span><span>${escapeHtml(formatPlainRupiah(tx.taxAmount))}</span></div>` : ''}
+  ${tx.returnedAmount > 0 ? `<div class="row" style="color:#b45309;"><span>Retur</span><span>-${escapeHtml(formatPlainRupiah(tx.returnedAmount))}</span></div>` : ''}
   <div class="row" style="font-size:14px;font-weight:700;margin-top:4px;"><span>TOTAL</span><span>${escapeHtml(formatPlainRupiah(tx.total))}</span></div>
   ${
     tx.paymentMethod === 'hutang' || isUnpaid
@@ -986,7 +1413,7 @@ export async function generateReceiptImageBlob(
   pushDivider();
 
   pushLR(`No: ${tx.receiptNumber}`, formatTimeOnlyID(tx.createdAt));
-  pushLR(`Kasir: ${settings.cashierName || 'Kasir'}`, tx.localDate);
+  pushLR(`Kasir: ${tx.cashierName || settings.cashierName || 'Kasir'}`, tx.localDate);
   if (tx.customerName) pushLR('Pelanggan', tx.customerName);
   if (tx.status === 'void') pushLR('Status', 'DIBATALKAN', true, '#B91C1C');
   if (tx.paymentStatus === 'unpaid') {
@@ -1000,7 +1427,12 @@ export async function generateReceiptImageBlob(
   pushDivider();
 
   for (const item of tx.items) {
-    pushLeft(item.productName, 'bold 14px sans-serif', '#0F172A', 20);
+    pushLeft(
+      `${item.productName}${item.isWholesale ? ' (Grosir)' : ''}`,
+      'bold 14px sans-serif',
+      '#0F172A',
+      20
+    );
     pushLR(
       `  ${item.qty} x ${formatPlainRupiah(item.price)}`,
       formatPlainRupiah(item.subtotal),
@@ -1008,12 +1440,27 @@ export async function generateReceiptImageBlob(
       '#334155',
       21
     );
+    if (item.itemDiscount > 0) {
+      pushLR('  Diskon item', `-${formatPlainRupiah(item.itemDiscount)}`, false, '#BE123C', 19);
+    }
+    if (item.returnedQty > 0) {
+      pushLeft(`  Retur: ${item.returnedQty} item`, '12px sans-serif', '#B45309', 18);
+    }
   }
   pushDivider();
 
   pushLR('Subtotal', formatPlainRupiah(tx.subtotal), false, '#475569');
   if (tx.discount > 0) {
     pushLR('Diskon', `-${formatPlainRupiah(tx.discount)}`, false, '#BE123C');
+  }
+  if (tx.serviceChargeAmount > 0) {
+    pushLR('Layanan', formatPlainRupiah(tx.serviceChargeAmount), false, '#475569');
+  }
+  if (tx.taxAmount > 0) {
+    pushLR('Pajak', formatPlainRupiah(tx.taxAmount), false, '#475569');
+  }
+  if (tx.returnedAmount > 0) {
+    pushLR('Retur', `-${formatPlainRupiah(tx.returnedAmount)}`, false, '#B45309');
   }
   pushLR('TOTAL', formatPlainRupiah(tx.total), true, '#0F172A', 26);
   if (tx.paymentMethod === 'hutang' || tx.paymentStatus === 'unpaid') {
@@ -1145,7 +1592,7 @@ export function buildEscPosReceiptBytes(
     '--------------------------------\n',
     '\x1B\x61\x00', // left
     padEscPosLine(`No: ${tx.receiptNumber}`, formatTimeOnlyID(tx.createdAt)),
-    padEscPosLine(`Tgl: ${tx.localDate}`, settings.cashierName || 'Kasir'),
+    padEscPosLine(`Tgl: ${tx.localDate}`, tx.cashierName || settings.cashierName || 'Kasir'),
     tx.customerName ? `Pelanggan: ${sanitizeEscPosText(tx.customerName)}\n` : '',
     tx.status === 'void' ? '*** TRANSAKSI DIBATALKAN ***\n' : '',
     tx.paymentStatus === 'unpaid'
@@ -1158,15 +1605,26 @@ export function buildEscPosReceiptBytes(
     '--------------------------------\n',
     ...tx.items.map(
       (it) =>
-        `${sanitizeEscPosText(it.productName)}\n` +
+        `${sanitizeEscPosText(it.productName)}${it.isWholesale ? ' (Grosir)' : ''}\n` +
         padEscPosLine(
           ` ${it.qty}x ${formatPlainRupiah(it.price)}`,
           formatPlainRupiah(it.subtotal)
-        )
+        ) +
+        (it.itemDiscount > 0
+          ? padEscPosLine(' Diskon item', `-${formatPlainRupiah(it.itemDiscount)}`)
+          : '') +
+        (it.returnedQty > 0 ? ` Retur: ${it.returnedQty} item\n` : '')
     ),
     '--------------------------------\n',
     padEscPosLine('Subtotal', formatPlainRupiah(tx.subtotal)),
     tx.discount > 0 ? padEscPosLine('Diskon', `-${formatPlainRupiah(tx.discount)}`) : '',
+    tx.serviceChargeAmount > 0
+      ? padEscPosLine('Layanan', formatPlainRupiah(tx.serviceChargeAmount))
+      : '',
+    tx.taxAmount > 0 ? padEscPosLine('Pajak', formatPlainRupiah(tx.taxAmount)) : '',
+    tx.returnedAmount > 0
+      ? padEscPosLine('Retur', `-${formatPlainRupiah(tx.returnedAmount)}`)
+      : '',
     '\x1B\x45\x01',
     padEscPosLine('TOTAL', formatPlainRupiah(tx.total)),
     '\x1B\x45\x00',
